@@ -71,3 +71,5 @@ require (
 )
 
 replace github.com/nbd-wtf/go-nostr => git.aegis-hq.xyz/coldforge/go-nostr v0.52.3-cloistr.5
+
+replace github.com/fiatjaf/khatru => ./third_party/khatru
