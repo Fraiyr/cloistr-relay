@@ -1,0 +1,33 @@
+# khatru, carried by Cloistr
+
+This is [khatru](https://github.com/fiatjaf/khatru) **v0.19.1**: the root and
+`policies` packages, without `blossom`, `docs` and `examples`. Public domain,
+see LICENSE. `go.mod` in the repository root points here with a `replace`.
+
+## Why
+
+Upstream answers a failed query with a NOTICE and then EOSE, and a failed count
+with a NOTICE and then 0. Clients that read before they replace take that for
+"nothing there" and overwrite what they could not see. No hook can hold back
+the EOSE or the count, so the change has to be in here.
+
+## What we changed
+
+- `failedread.go` (ours): `FailRead`, for a query that breaks off after it
+  started, and the CLOSED answers.
+- `relay.go`: the `ReadErrorReason` hook, which words and logs a failed read.
+- `responding.go`, `handlers.go`: a failed or refused REQ or COUNT ends in
+  CLOSED. A COUNT uses HyperLogLog only if the relay has a `CountEventsHLL`;
+  upstream answers 0 without one.
+- `negentropy.go`: a failed NIP-77 read is an error, not an empty set.
+
+The exact copy is its own commit, de43d1b9, so
+`git diff de43d1b9 -- third_party/khatru` shows all of it.
+
+## Updating
+
+Raising the version in the root `go.mod` does nothing by itself. Copy the new
+version's files over these, apply the changes above again, and run
+`go test ./internal/relay ./internal/storage`: those tests fail on plain khatru.
+
+Known upstream: `go test -race` fails here, with or without our changes.
