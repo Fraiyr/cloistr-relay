@@ -74,7 +74,11 @@ type Relay struct {
 	OnDisconnect              []func(ctx context.Context)
 	OverwriteRelayInformation []func(ctx context.Context, r *http.Request, info nip11.RelayInformationDocument) nip11.RelayInformationDocument
 	OverwriteResponseEvent    []func(ctx context.Context, event *nostr.Event)
-	PreventBroadcast          []func(ws *WebSocket, event *nostr.Event) bool
+
+	// ReadErrorReason turns a failed read into what the client is told, and is
+	// the place to log it. Added by Cloistr, see failedread.go.
+	ReadErrorReason  func(ctx context.Context, err error) string
+	PreventBroadcast []func(ws *WebSocket, event *nostr.Event) bool
 
 	// these are used when this relays acts as a router
 	routes                []Route

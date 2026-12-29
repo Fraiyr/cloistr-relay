@@ -264,16 +264,23 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 
 					var total int64
 					var hll *hyperloglog.HyperLogLog
+					var err error
 
 					srl := rl
 					if rl.getSubRelayFromFilter != nil {
 						srl = rl.getSubRelayFromFilter(env.Filter)
 					}
 
-					if offset := nip45.HyperLogLogEventPubkeyOffsetForFilter(env.Filter); offset != -1 {
-						total, hll = srl.handleCountRequestWithHLL(ctx, ws, env.Filter, offset)
+					// Cloistr: without a CountEventsHLL that path has nothing to count with
+					// and answers 0.
+					if offset := nip45.HyperLogLogEventPubkeyOffsetForFilter(env.Filter); offset != -1 && len(srl.CountEventsHLL) > 0 {
+						total, hll, err = srl.handleCountRequestWithHLL(ctx, env.Filter, offset)
 					} else {
-						total = srl.handleCountRequest(ctx, ws, env.Filter)
+						total, err = srl.handleCountRequest(ctx, env.Filter)
+					}
+					if err != nil {
+						closeCount(ctx, ws, env.SubscriptionID, err)
+						return
 					}
 
 					resp := nostr.CountEnvelope{
@@ -291,7 +298,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 					eose.Add(len(env.Filters))
 
 					// a context just for the "stored events" request handler
-					reqCtx, cancelReqCtx := context.WithCancelCause(ctx)
+					reqCtx, cancelReqCtx := context.WithCancelCause(watchRead(ctx))
 
 					// expose subscription id in the context
 					reqCtx = context.WithValue(reqCtx, subscriptionIdKey, env.SubscriptionID)
@@ -320,7 +327,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 					go func() {
 						// when all events have been loaded from databases and dispatched we can fire the EOSE message
 						eose.Wait()
-						ws.WriteJSON(nostr.EOSEEnvelope(env.SubscriptionID))
+						rl.finishRequest(reqCtx, ws, env.SubscriptionID)
 					}()
 				case *nostr.CloseEnvelope:
 					id := string(*env)

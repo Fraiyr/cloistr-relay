@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -341,26 +342,19 @@ func (s *SearchBackend) ClearNonSearchable(ctx context.Context) (int64, error) {
 func (s *SearchBackend) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *nostr.Event, error) {
 	ch := make(chan *nostr.Event)
 
+	tsquery := toTSQuery(filter.Search)
+	if tsquery == "" {
+		close(ch)
+		return ch, nil
+	}
+	query, args := s.buildSearchQuery(filter, tsquery)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("search events: %w", err)
+	}
+
 	go func() {
 		defer close(ch)
-
-		searchTerm := filter.Search
-		if searchTerm == "" {
-			return
-		}
-
-		tsquery := toTSQuery(searchTerm)
-		if tsquery == "" {
-			return
-		}
-
-		query, args := s.buildSearchQuery(filter, tsquery)
-
-		rows, err := s.db.QueryContext(ctx, query, args...)
-		if err != nil {
-			log.Printf("Search query error: %v", err)
-			return
-		}
 		defer func() { _ = rows.Close() }()
 
 		for rows.Next() {
@@ -400,6 +394,9 @@ func (s *SearchBackend) QueryEvents(ctx context.Context, filter nostr.Filter) (c
 			case <-ctx.Done():
 				return
 			}
+		}
+		if err := rows.Err(); err != nil {
+			khatru.FailRead(ctx, fmt.Errorf("read search results: %w", err))
 		}
 	}()
 

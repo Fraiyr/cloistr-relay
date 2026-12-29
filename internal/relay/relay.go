@@ -13,6 +13,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/eventcache"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/handlers"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/search"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/storage"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/writeahead"
 )
 
@@ -57,6 +58,7 @@ func supportedNIPs(cfg *config.Config) []any {
 // and is stored after InitSchema completes in the background.
 func NewRelay(cfg *config.Config, db *postgresql.PostgresBackend, searchPtr *atomic.Pointer[search.SearchBackend]) *khatru.Relay {
 	relay := khatru.NewRelay()
+	answerFailedReads(relay)
 
 	// Set ServiceURL for NIP-42 authentication validation
 	// This ensures AUTH events are validated against the public relay URL,
@@ -80,6 +82,10 @@ func NewRelay(cfg *config.Config, db *postgresql.PostgresBackend, searchPtr *ato
 	relay.StoreEvent = append(relay.StoreEvent, db.SaveEvent)
 	relay.DeleteEvent = append(relay.DeleteEvent, db.DeleteEvent)
 	relay.CountEvents = append(relay.CountEvents, db.CountEvents)
+	var reader *storage.Reader
+	if db != nil { // nil in tests that never reach the store
+		reader = storage.NewReader(db)
+	}
 
 	// Wire up query handlers with NIP-50 search and NIP-40 expiration filtering
 	relay.QueryEvents = append(relay.QueryEvents, func(ctx context.Context, filter nostr.Filter) (chan *nostr.Event, error) {
@@ -102,7 +108,7 @@ func NewRelay(cfg *config.Config, db *postgresql.PostgresBackend, searchPtr *ato
 			log.Printf("NIP-50 search query: %q", filter.Search)
 			sourceCh, err = sb.QueryEvents(ctx, filter)
 		} else {
-			sourceCh, err = db.QueryEvents(ctx, filter)
+			sourceCh, err = reader.QueryEvents(ctx, filter)
 		}
 
 		if err != nil {
@@ -141,6 +147,7 @@ func NewRelay(cfg *config.Config, db *postgresql.PostgresBackend, searchPtr *ato
 // and is stored after InitSchema completes in the background.
 func NewRelayWithOptions(cfg *config.Config, db *postgresql.PostgresBackend, searchPtr *atomic.Pointer[search.SearchBackend], evtCache *eventcache.Cache, wal *writeahead.WAL) *khatru.Relay {
 	relay := khatru.NewRelay()
+	answerFailedReads(relay)
 
 	// Set ServiceURL for NIP-42 authentication validation
 	// This ensures AUTH events are validated against the public relay URL,
@@ -169,6 +176,10 @@ func NewRelayWithOptions(cfg *config.Config, db *postgresql.PostgresBackend, sea
 	}
 	relay.DeleteEvent = append(relay.DeleteEvent, db.DeleteEvent)
 	relay.CountEvents = append(relay.CountEvents, db.CountEvents)
+	var reader *storage.Reader
+	if db != nil { // nil in tests that never reach the store
+		reader = storage.NewReader(db)
+	}
 
 	// Wire up query handlers with caching, NIP-50 search, and NIP-40 expiration filtering
 	relay.QueryEvents = append(relay.QueryEvents, func(ctx context.Context, filter nostr.Filter) (chan *nostr.Event, error) {
@@ -211,7 +222,7 @@ func NewRelayWithOptions(cfg *config.Config, db *postgresql.PostgresBackend, sea
 			log.Printf("NIP-50 search query: %q", filter.Search)
 			sourceCh, err = sb.QueryEvents(ctx, filter)
 		} else {
-			sourceCh, err = db.QueryEvents(ctx, filter)
+			sourceCh, err = reader.QueryEvents(ctx, filter)
 		}
 
 		if err != nil {

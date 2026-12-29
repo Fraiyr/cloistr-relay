@@ -17,7 +17,7 @@ type NegentropySession struct {
 }
 
 func (rl *Relay) startNegentropySession(ctx context.Context, filter nostr.Filter) (*vector.Vector, error) {
-	ctx = eventstore.SetNegentropy(ctx)
+	ctx = watchRead(eventstore.SetNegentropy(ctx))
 
 	// do the same overwrite/reject flow we do in normal REQs
 	for _, ovw := range rl.OverwriteFilter {
@@ -37,7 +37,7 @@ func (rl *Relay) startNegentropySession(ctx context.Context, filter nostr.Filter
 	for _, query := range rl.QueryEvents {
 		ch, err := query(ctx, filter)
 		if err != nil {
-			continue
+			return nil, errors.New(rl.readErrorReason(ctx, err))
 		} else if ch == nil {
 			continue
 		}
@@ -46,6 +46,9 @@ func (rl *Relay) startNegentropySession(ctx context.Context, filter nostr.Filter
 			// since the goal here is to sync databases we won't do fancy stuff like overwrite events
 			vec.Insert(event.CreatedAt, event.ID)
 		}
+	}
+	if err := readFailure(ctx); err != nil {
+		return nil, errors.New(rl.readErrorReason(ctx, err))
 	}
 	vec.Seal()
 

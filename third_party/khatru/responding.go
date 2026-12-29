@@ -39,7 +39,7 @@ func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGr
 	for _, query := range rl.QueryEvents {
 		ch, err := query(ctx, filter)
 		if err != nil {
-			ws.WriteJSON(nostr.NoticeEnvelope(err.Error()))
+			FailRead(ctx, err)
 			eose.Done()
 			continue
 		} else if ch == nil {
@@ -61,13 +61,10 @@ func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGr
 	return nil
 }
 
-func (rl *Relay) handleCountRequest(ctx context.Context, ws *WebSocket, filter nostr.Filter) int64 {
+func (rl *Relay) handleCountRequest(ctx context.Context, filter nostr.Filter) (int64, error) {
 	// check if we'll reject this filter
-	for _, reject := range rl.RejectCountFilter {
-		if rejecting, msg := reject(ctx, filter); rejecting {
-			ws.WriteJSON(nostr.NoticeEnvelope(msg))
-			return 0
-		}
+	if err := rl.rejectCount(ctx, filter); err != nil {
+		return 0, err
 	}
 
 	// run the functions to count (generally it will be just one)
@@ -75,26 +72,22 @@ func (rl *Relay) handleCountRequest(ctx context.Context, ws *WebSocket, filter n
 	for _, count := range rl.CountEvents {
 		res, err := count(ctx, filter)
 		if err != nil {
-			ws.WriteJSON(nostr.NoticeEnvelope(err.Error()))
+			return 0, errors.New(rl.readErrorReason(ctx, err))
 		}
 		subtotal += res
 	}
 
-	return subtotal
+	return subtotal, nil
 }
 
 func (rl *Relay) handleCountRequestWithHLL(
 	ctx context.Context,
-	ws *WebSocket,
 	filter nostr.Filter,
 	offset int,
-) (int64, *hyperloglog.HyperLogLog) {
+) (int64, *hyperloglog.HyperLogLog, error) {
 	// check if we'll reject this filter
-	for _, reject := range rl.RejectCountFilter {
-		if rejecting, msg := reject(ctx, filter); rejecting {
-			ws.WriteJSON(nostr.NoticeEnvelope(msg))
-			return 0, nil
-		}
+	if err := rl.rejectCount(ctx, filter); err != nil {
+		return 0, nil, err
 	}
 
 	// run the functions to count (generally it will be just one)
@@ -103,7 +96,7 @@ func (rl *Relay) handleCountRequestWithHLL(
 	for _, countHLL := range rl.CountEventsHLL {
 		res, fhll, err := countHLL(ctx, filter, offset)
 		if err != nil {
-			ws.WriteJSON(nostr.NoticeEnvelope(err.Error()))
+			return 0, nil, errors.New(rl.readErrorReason(ctx, err))
 		}
 		subtotal += res
 		if fhll != nil {
@@ -115,5 +108,5 @@ func (rl *Relay) handleCountRequestWithHLL(
 		}
 	}
 
-	return subtotal, hll
+	return subtotal, hll, nil
 }

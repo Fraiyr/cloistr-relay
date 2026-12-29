@@ -72,4 +72,6 @@ require (
 
 replace github.com/nbd-wtf/go-nostr => git.aegis-hq.xyz/coldforge/go-nostr v0.52.3-cloistr.5
 
+// v0.19.1 with our changes (see its failedread.go). A version bump above does
+// nothing until third_party/khatru is updated too.
 replace github.com/fiatjaf/khatru => ./third_party/khatru
