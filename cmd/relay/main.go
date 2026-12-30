@@ -4,15 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
 	"net/http/pprof"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/fiatjaf/eventstore/postgresql"
@@ -160,11 +163,12 @@ func main() {
 	var rootHandler atomic.Pointer[handlerRef]
 	rootHandler.Store(&handlerRef{newStartupMux(cfg, readyCheck)})
 
+	server := &http.Server{Addr: addr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rootHandler.Load().ServeHTTP(w, r)
+	})}
 	go func() {
 		log.Printf("Starting HTTP server on %s (waiting for database)", addr)
-		if err := http.ListenAndServe(addr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			rootHandler.Load().ServeHTTP(w, r)
-		})); err != nil {
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("HTTP server failed: %v", err)
 		}
 	}()
@@ -959,7 +963,13 @@ func main() {
 		}()
 	}
 
-	select {}
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
+	log.Printf("Stopping on %v", <-stop)
+	signal.Stop(stop) // a second one ends the process at once
+	readyCheck.MarkStopping()
+	stopServing(server, r, leaveService)
+	log.Println("Stopped")
 }
 
 // parseAuthConfig converts config auth settings to auth.Config
@@ -1031,6 +1041,25 @@ func newPaidMemberChecker(store memberGetter) func(string) bool {
 		paidCache.Store(pubkey, &entry{paid: paid, at: time.Now()})
 		return paid
 	}
+}
+
+const (
+	// leaveService is how long new connections still come in after the pod has
+	// begun to stop: until the cluster has taken it off the list.
+	leaveService = 4 * time.Second
+	// goodbyeTime covers the 8 s an event may take. With leaveService it must
+	// stay below the pod's terminationGracePeriodSeconds, 30.
+	goodbyeTime = 15 * time.Second
+)
+
+// stopServing takes no new connections after leave, and ends the open ones.
+func stopServing(server *http.Server, r *khatru.Relay, leave time.Duration) {
+	time.Sleep(leave)
+	ctx, cancel := context.WithTimeout(context.Background(), goodbyeTime)
+	defer cancel()
+	// Closes the listener at once, then waits for plain HTTP requests only.
+	go func() { _ = server.Shutdown(ctx) }()
+	r.SayGoodbye(ctx)
 }
 
 // newStartupMux returns a minimal HTTP mux served while waiting for the

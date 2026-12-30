@@ -19,6 +19,10 @@ func (rc *ReadyCheck) MarkReady() {
 	rc.ready.Store(true)
 }
 
+func (rc *ReadyCheck) MarkStopping() {
+	rc.ready.Store(false)
+}
+
 func (rc *ReadyCheck) IsReady() bool {
 	return rc.ready.Load()
 }

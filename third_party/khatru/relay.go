@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fasthttp/websocket"
@@ -108,6 +109,10 @@ type Relay struct {
 	clients      map[*WebSocket][]listenerSpec
 	listeners    []listener
 	clientsMutex sync.RWMutex
+
+	// Cloistr: see goodbye.go.
+	stopping atomic.Bool
+	saving   atomic.Int32 // EVENT messages being handled
 
 	// set this to true to support negentropy
 	Negentropy bool

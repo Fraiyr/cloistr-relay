@@ -159,11 +159,24 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 
+			// Cloistr: counted before the check, so that SayGoodbye either sees
+			// this message or keeps it from being handled.
+			rl.saving.Add(1)
+			if rl.stopping.Load() {
+				rl.saving.Add(-1)
+				continue
+			}
+
 			// this is safe because ReadMessage() will always create a new slice
 			message := unsafe.String(unsafe.SliceData(msgb), len(msgb))
 
 			// parse messages sequentially otherwise sonic breaks
 			envelope, err := smp.ParseMessage(message)
+
+			_, isEvent := envelope.(*nostr.EventEnvelope)
+			if !isEvent {
+				rl.saving.Add(-1)
+			}
 
 			// Cloistr: what follows runs beside the messages before and after it, so
 			// opening and closing a REQ happens here, in the order they were sent.
@@ -190,6 +203,9 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 
 			// then delegate to the goroutine
 			go func(message string) {
+				if isEvent {
+					defer rl.saving.Add(-1)
+				}
 				defer rl.closeOnFault(ws)
 				if err != nil {
 					if err == nostr.UnknownLabel && rl.Negentropy {

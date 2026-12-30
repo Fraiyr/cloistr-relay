@@ -14,6 +14,8 @@ import (
 	"errors"
 	"net"
 	"time"
+
+	"github.com/fasthttp/websocket"
 )
 
 const (
@@ -96,6 +98,9 @@ func (ws *WebSocket) writeQueued() {
 			} else {
 				ws.drop(DroppedError)
 			}
+			return
+		}
+		if m.kind == websocket.CloseMessage {
 			return
 		}
 	}
