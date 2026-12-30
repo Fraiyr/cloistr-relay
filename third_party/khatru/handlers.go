@@ -4,13 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/bep/debounce"
@@ -84,7 +84,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 		Request:            r,
 		Challenge:          hex.EncodeToString(challenge),
 		negentropySessions: xsync.NewMapOf[string, *NegentropySession](),
-		reads:              make(map[string]context.CancelCauseFunc),
+		reads:              make(map[string]*openRead),
 	}
 	ws.Context, ws.cancel = context.WithCancel(context.Background())
 
@@ -159,11 +159,14 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 
 			// Cloistr: what follows runs beside the messages before and after it, so
 			// opening and closing a REQ happens here, in the order they were sent.
-			var reqCtx context.Context
-			var cancelReqCtx context.CancelCauseFunc
+			var read *openRead
 			switch env := envelope.(type) {
 			case *nostr.ReqEnvelope:
-				reqCtx, cancelReqCtx = rl.startRead(ctx, ws, env.SubscriptionID)
+				if utf8.RuneCountInString(env.SubscriptionID) > maxReadName {
+					ws.WriteJSON(nostr.ClosedEnvelope{SubscriptionID: env.SubscriptionID, Reason: "invalid: a subscription name has at most 64 characters"})
+					continue
+				}
+				read = rl.startRead(ctx, ws, env.SubscriptionID)
 			case *nostr.CloseEnvelope:
 				rl.endRead(ws, string(*env))
 				continue
@@ -320,7 +323,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 					eose.Add(len(env.Filters))
 
 					// expose subscription id in the context
-					reqCtx = context.WithValue(reqCtx, subscriptionIdKey, env.SubscriptionID)
+					reqCtx := context.WithValue(read.ctx, subscriptionIdKey, env.SubscriptionID)
 
 					// handle each filter separately -- dispatching events as they're loaded from databases
 					for _, filter := range env.Filters {
@@ -331,15 +334,17 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 						err := srl.handleRequest(reqCtx, env.SubscriptionID, &eose, ws, filter)
 						if err != nil {
 							// fail everything if any filter is rejected
+							if !rl.dropRead(ws, read) {
+								return
+							}
 							reason := err.Error()
 							if strings.HasPrefix(reason, "auth-required:") {
 								RequestAuth(ctx)
 							}
 							ws.WriteJSON(nostr.ClosedEnvelope{SubscriptionID: env.SubscriptionID, Reason: reason})
-							cancelReqCtx(errors.New("filter rejected"))
 							return
 						} else {
-							rl.addListenerIfOpen(reqCtx, ws, env.SubscriptionID, srl, filter, cancelReqCtx)
+							rl.addReadListener(ws, read, srl, filter)
 						}
 					}
 
@@ -347,7 +352,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 						defer rl.closeOnFault(ws)
 						// when all events have been loaded from databases and dispatched we can fire the EOSE message
 						eose.Wait()
-						rl.finishRequest(reqCtx, ws, env.SubscriptionID)
+						rl.finishRequest(ws, read)
 					}()
 				case *nostr.AuthEnvelope:
 					wsBaseUrl := strings.Replace(rl.getBaseURL(r), "http", "ws", 1)

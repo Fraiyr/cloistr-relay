@@ -204,6 +204,11 @@ func connect(t *testing.T, release chan struct{}) (send func(string), read func(
 		}()
 		return ch, nil
 	})
+	return dial(t, r)
+}
+
+func dial(t *testing.T, r *khatru.Relay) (send func(string), read func(time.Duration) string) {
+	t.Helper()
 	srv := httptest.NewServer(r)
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
 	if err != nil {
@@ -261,5 +266,30 @@ func TestEveryNewReadIsAnswered(t *testing.T) {
 	}
 	if got := read(200 * time.Millisecond); got != "" {
 		t.Errorf("one answer too many: %s", got)
+	}
+}
+
+// The same for a refusal: it takes time too, and must not close the new read.
+func TestCancelledReadIsNotRefused(t *testing.T) {
+	refusing, release := make(chan struct{}), make(chan struct{})
+	r := khatru.NewRelay()
+	r.RejectFilter = append(r.RejectFilter, func(_ context.Context, f nostr.Filter) (bool, string) {
+		if f.Kinds[0] == 1 {
+			close(refusing)
+			<-release
+			return true, "no"
+		}
+		return false, ""
+	})
+	send, read := dial(t, r)
+	send(`["REQ","s",{"kinds":[1]}]`)
+	<-refusing
+	send(`["REQ","s",{"kinds":[2]}]`)
+	if got := read(5 * time.Second); got != `["EOSE","s"]` {
+		t.Fatalf("new read: got %q", got)
+	}
+	close(release)
+	if got := read(200 * time.Millisecond); got != "" {
+		t.Errorf("the replaced read answered %s", got)
 	}
 }
