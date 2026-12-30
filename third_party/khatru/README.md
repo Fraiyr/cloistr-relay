@@ -22,6 +22,8 @@ the EOSE or the count, so the change has to be in here.
 - `adding.go`: a `d` tag without a value counts as empty.
 - `fault.go`: a fault while serving a connection closes that connection and
   calls the `OnFault` hook.
+- `websocket.go`: every write has a deadline, `WriteWait`, now 5 s; upstream
+  never uses it. A failed write closes the connection.
 - `listener.go`: listeners are read under the lock that guards them.
 - `negentropy.go`: a failed NIP-77 read is an error, not an empty set.
 
