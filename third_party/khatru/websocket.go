@@ -30,6 +30,9 @@ type WebSocket struct {
 	// nip77
 	negentropySessions *xsync.MapOf[string, *NegentropySession]
 
+	// Cloistr: the open REQs by name, under clientsMutex.
+	reads map[string]*openRead
+
 	authLock sync.Mutex
 }
 

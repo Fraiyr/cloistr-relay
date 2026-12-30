@@ -53,19 +53,82 @@ func (rl *Relay) readErrorReason(ctx context.Context, err error) string {
 	return CouldNotRead
 }
 
-// finishRequest ends the stored events of a REQ: EOSE only if all were read.
-func (rl *Relay) finishRequest(ctx context.Context, ws *WebSocket, id string) {
-	err := readFailure(ctx)
+// maxReadName is NIP-01's limit for a subscription id, in characters.
+const maxReadName = 64
+
+// openRead is a REQ from its arrival until the client closes or replaces it, or
+// it is refused or fails.
+type openRead struct {
+	id     string
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+}
+
+// startRead opens the REQ named id. NIP-01: it replaces an open one of that name.
+func (rl *Relay) startRead(ctx context.Context, ws *WebSocket, id string) *openRead {
+	rl.endRead(ws, id)
+	read := &openRead{id: id}
+	read.ctx, read.cancel = context.WithCancelCause(watchRead(ctx))
+	rl.clientsMutex.Lock()
+	defer rl.clientsMutex.Unlock()
+	ws.reads[id] = read
+	return read
+}
+
+// endRead stops the REQ named id for the client, also if it has no listener yet.
+func (rl *Relay) endRead(ws *WebSocket, id string) {
+	rl.clientsMutex.Lock()
+	defer rl.clientsMutex.Unlock()
+	if read, ok := ws.reads[id]; ok {
+		rl.removeReadLocked(ws, read, ErrSubscriptionClosedByClient)
+	}
+}
+
+// dropRead stops a REQ that was refused or failed. False if the client was
+// first: then the name may be another REQ's by now, and nothing may be said
+// under it.
+func (rl *Relay) dropRead(ws *WebSocket, read *openRead) bool {
+	rl.clientsMutex.Lock()
+	defer rl.clientsMutex.Unlock()
+	if ws.reads[read.id] != read || read.ctx.Err() != nil {
+		return false
+	}
+	rl.removeReadLocked(ws, read, errors.New("refused or failed"))
+	return true
+}
+
+// removeReadLocked removes a read that ws.reads holds. Every listener of its
+// name is its own: a read replaced by another took its listeners with it.
+func (rl *Relay) removeReadLocked(ws *WebSocket, read *openRead, cause error) {
+	delete(ws.reads, read.id)
+	read.cancel(cause)
+	rl.removeListenerIdLocked(ws, read.id)
+}
+
+// addReadListener sends the REQ new events that match filter, unless the REQ
+// has ended: its listeners are gone, and nothing would remove this one.
+func (rl *Relay) addReadListener(ws *WebSocket, read *openRead, subrelay *Relay, filter nostr.Filter) {
+	rl.clientsMutex.Lock()
+	defer rl.clientsMutex.Unlock()
+	if read.ctx.Err() == nil {
+		rl.addListenerLocked(ws, read.id, subrelay, filter, read.cancel)
+	}
+}
+
+// finishRequest ends the stored events of a REQ: EOSE only if all were read,
+// and nothing if the client cancelled it. It may have opened a new one under the
+// same name, and an answer now would look like that one's.
+func (rl *Relay) finishRequest(ws *WebSocket, read *openRead) {
+	err := readFailure(read.ctx)
 	if err == nil {
-		ws.WriteJSON(nostr.EOSEEnvelope(id))
+		if read.ctx.Err() == nil {
+			ws.WriteJSON(nostr.EOSEEnvelope(read.id))
+		}
 		return
 	}
-	if ctx.Err() != nil {
-		return // the client closed the subscription or left, and that stopped the read
+	if rl.dropRead(ws, read) {
+		ws.WriteJSON(nostr.ClosedEnvelope{SubscriptionID: read.id, Reason: rl.readErrorReason(read.ctx, err)})
 	}
-	reason := rl.readErrorReason(ctx, err)
-	rl.removeListenerId(ws, id)
-	ws.WriteJSON(nostr.ClosedEnvelope{SubscriptionID: id, Reason: reason})
 }
 
 // closeCount answers a COUNT that has no number.

@@ -26,7 +26,7 @@ func answerFailedReads(r *khatru.Relay) {
 // Filters the store refuses to run. Trying again would not help.
 var refusedFilters = []error{
 	postgresql.TooManyIDs, postgresql.TooManyAuthors, postgresql.TooManyKinds,
-	postgresql.TooManyTagValues, postgresql.EmptyTagSet,
+	postgresql.TooManyTagValues,
 }
 
 func readErrorReason(_ context.Context, err error) string {
