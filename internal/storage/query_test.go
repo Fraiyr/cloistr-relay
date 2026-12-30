@@ -22,6 +22,7 @@ import (
 type flaky struct {
 	recorder
 	rows  int
+	total int64
 	end   error
 	query *string
 	args  *int
@@ -29,18 +30,18 @@ type flaky struct {
 
 func (f *flaky) Connect(context.Context) (driver.Conn, error) { return f, nil }
 func (f *flaky) Columns() []string {
-	return strings.Split("id pubkey created_at kind tags content sig", " ")
+	return strings.Split("id pubkey created_at kind tags content sig total", " ")
 }
 func (f *flaky) QueryContext(_ context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
 	*f.query, *f.args = q, len(args)
-	return &flaky{rows: f.rows, end: f.end}, nil
+	return &flaky{rows: f.rows, total: int64(f.rows), end: f.end}, nil
 }
 func (f *flaky) Next(dest []driver.Value) error {
 	if f.rows == 0 {
 		return f.end
 	}
 	f.rows--
-	copy(dest, []driver.Value{"id", "pk", int64(7), int64(1), []byte(`[["d","x"]]`), "hi", "sig"})
+	copy(dest, []driver.Value{"id", "pk", int64(7), int64(1), []byte(`[["d","x"]]`), "hi", "sig", f.total})
 	return nil
 }
 
@@ -63,8 +64,8 @@ func TestReaderRunsTheLibrarysQuery(t *testing.T) {
 	if len(got) != 2 || got[0].Content != "hi" || got[0].CreatedAt != 7 || got[0].Tags.GetD() != "x" {
 		t.Errorf("events %v", got)
 	}
-	// Two kinds, one tag value, one limit.
-	if !strings.Contains(*query, "kind IN ($1,$2)") || !strings.Contains(*query, "ORDER BY created_at DESC") || *args != 4 {
+	// Two kinds, one tag value, one limit, and the ids to skip and the size of a batch.
+	if !strings.Contains(*query, "kind IN ($1,$2)") || !strings.Contains(*query, "ORDER BY created_at DESC") || *args != 6 {
 		t.Errorf("ran %q with %d arguments", *query, *args)
 	}
 }

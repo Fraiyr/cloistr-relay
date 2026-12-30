@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/fiatjaf/eventstore/postgresql"
 	"github.com/fiatjaf/khatru"
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 	"github.com/nbd-wtf/go-nostr"
 )
 
@@ -38,44 +40,106 @@ func NewReader(db *postgresql.PostgresBackend) *Reader {
 	}}
 }
 
-// QueryEvents streams the stored events matching filter, newest first.
+// A read holds a database connection only while a batch comes in, never while a
+// client takes it: a few slow clients would otherwise hold the whole pool.
+const (
+	batchBytes = 1 << 20
+	batchTime  = 15 * time.Second
+)
+
+// QueryEvents reads the stored events matching filter, newest first, a batch at
+// a time.
 func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *nostr.Event, error) {
-	query, args, err := r.build(ctx, filter)
-	if errors.Is(err, postgresql.EmptyTagSet) { // one of no values: nothing matches
-		ch := make(chan *nostr.Event)
-		close(ch)
-		return ch, nil
+	if filter.Limit < 1 || filter.Limit > r.backend.QueryLimit {
+		filter.Limit = r.backend.QueryLimit
 	}
+	batch, more, err := r.readBatch(ctx, filter, nil)
 	if err != nil {
 		return nil, err
-	}
-	rows, err := r.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query events: %w", err)
 	}
 	ch := make(chan *nostr.Event)
 	go func() {
 		defer close(ch)
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var evt nostr.Event
-			var createdAt int64
-			if err := rows.Scan(&evt.ID, &evt.PubKey, &createdAt, &evt.Kind, &evt.Tags, &evt.Content, &evt.Sig); err != nil {
-				khatru.FailRead(ctx, fmt.Errorf("read event row: %w", err))
+		var last []string // ids sent whose second is the last one sent
+		for {
+			for _, evt := range batch {
+				select {
+				case ch <- evt:
+				case <-ctx.Done():
+					return
+				}
+			}
+			if !more {
 				return
 			}
-			evt.CreatedAt = nostr.Timestamp(createdAt)
-			select {
-			case ch <- &evt:
-			case <-ctx.Done():
+			// The next batch starts in the second this one ended in.
+			filter.Limit -= len(batch)
+			end := batch[len(batch)-1].CreatedAt
+			if filter.Until == nil || *filter.Until != end {
+				last = nil
+			}
+			for _, evt := range batch {
+				if evt.CreatedAt == end {
+					last = append(last, evt.ID)
+				}
+			}
+			filter.Until = &end
+			if batch, more, err = r.readBatch(ctx, filter, last); err != nil {
+				khatru.FailRead(ctx, err)
 				return
 			}
-		}
-		if err := rows.Err(); err != nil {
-			khatru.FailRead(ctx, fmt.Errorf("read events: %w", err))
 		}
 	}()
 	return ch, nil
+}
+
+// readBatch reads the first events matching filter that are not in skip, up to
+// batchBytes but at least one. more says that others follow.
+func (r *Reader) readBatch(ctx context.Context, filter nostr.Filter, skip []string) (batch []*nostr.Event, more bool, err error) {
+	filter.Limit += len(skip)
+	query, args, err := r.build(ctx, filter)
+	if errors.Is(err, postgresql.EmptyTagSet) { // one of no values: nothing matches
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	// The database cuts the batch: what is left unread at the end of a query
+	// comes over the connection all the same.
+	n := len(args)
+	query = fmt.Sprintf(`SELECT id, pubkey, created_at, kind, tags, content, sig, total FROM (
+			SELECT q.*, count(*) OVER () AS total,
+				row_number() OVER newest AS place,
+				sum(octet_length(content) + pg_column_size(tags)) OVER newest AS size
+			FROM (%s) q WHERE NOT (id = ANY($%d::text[]))
+			WINDOW newest AS (ORDER BY created_at DESC, id ROWS UNBOUNDED PRECEDING)
+		) sized WHERE place = 1 OR size <= $%d ORDER BY place`, query, n+1, n+2)
+	if skip == nil {
+		skip = []string{}
+	}
+	args = append(args, pq.Array(skip), batchBytes)
+
+	ctx, cancel := context.WithTimeout(ctx, batchTime)
+	defer cancel()
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, false, fmt.Errorf("query events: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	total := 0
+	for rows.Next() {
+		var evt nostr.Event
+		var createdAt int64
+		if err := rows.Scan(&evt.ID, &evt.PubKey, &createdAt, &evt.Kind, &evt.Tags, &evt.Content, &evt.Sig, &total); err != nil {
+			return nil, false, fmt.Errorf("read event row: %w", err)
+		}
+		evt.CreatedAt = nostr.Timestamp(createdAt)
+		batch = append(batch, &evt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("read events: %w", err)
+	}
+	return batch, len(batch) < total, nil
 }
 
 // CountEvents counts the stored events matching filter.

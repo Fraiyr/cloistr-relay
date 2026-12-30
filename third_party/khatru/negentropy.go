@@ -43,6 +43,9 @@ func (rl *Relay) startNegentropySession(ctx context.Context, filter nostr.Filter
 		}
 
 		for event := range ch {
+			if rl.hidden(ctx, event) {
+				continue
+			}
 			// since the goal here is to sync databases we won't do fancy stuff like overwrite events
 			vec.Insert(event.CreatedAt, event.ID)
 		}

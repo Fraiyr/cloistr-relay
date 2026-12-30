@@ -78,6 +78,27 @@ func (rl *Relay) tooMuch(ws *WebSocket, req *nostr.ReqEnvelope) string {
 	return ""
 }
 
+func (rl *Relay) hidden(ctx context.Context, evt *nostr.Event) bool {
+	for _, hide := range rl.HideEvent {
+		if hide(ctx, evt) {
+			return true
+		}
+	}
+	return false
+}
+
+// runRead waits for the client's turn to read from the store: a connection has
+// at most MaxRunningReads at once, each from its query until all it found is
+// queued for the client. The caller calls done then. False: ctx ended first.
+func (ws *WebSocket) runRead(ctx context.Context) (done func(), ok bool) {
+	select {
+	case ws.reading <- struct{}{}:
+		return func() { <-ws.reading }, true
+	case <-ctx.Done():
+		return nil, false
+	}
+}
+
 // startRead opens the REQ named id. NIP-01: it replaces an open one of that name.
 func (rl *Relay) startRead(ctx context.Context, ws *WebSocket, id string) *openRead {
 	rl.endRead(ws, id)
