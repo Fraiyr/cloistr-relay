@@ -18,11 +18,6 @@ func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGr
 		ovw(ctx, &filter)
 	}
 
-	if filter.LimitZero {
-		// don't do any queries, just subscribe to future events
-		return nil
-	}
-
 	// then check if we'll reject this filter (we apply this after overwriting
 	// because we may, for example, remove some things from the incoming filters
 	// that we know we don't support, and then if the end result is an empty
@@ -31,6 +26,12 @@ func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGr
 		if reject, msg := reject(ctx, filter); reject {
 			return errors.New(nostr.NormalizeOKMessage(msg, "blocked"))
 		}
+	}
+
+	// Cloistr: after the checks, or "limit":0 would be a way around them.
+	if filter.LimitZero {
+		// don't do any queries, just subscribe to future events
+		return nil
 	}
 
 	// run the functions to query events (generally just one,

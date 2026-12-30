@@ -40,6 +40,8 @@ func NewRelay() *Relay {
 		serveMux: &http.ServeMux{},
 
 		WriteWait:      5 * time.Second,
+		MaxReads:       512,
+		MaxFilters:     100,
 		PongWait:       60 * time.Second,
 		PingPeriod:     30 * time.Second,
 		MaxMessageSize: 512000,
@@ -61,6 +63,7 @@ type Relay struct {
 	StoreEvent                []func(ctx context.Context, event *nostr.Event) error
 	ReplaceEvent              []func(ctx context.Context, event *nostr.Event) error
 	OnFault                   func() // Cloistr: see fault.go
+	OnReadRefused             func() // Cloistr: a REQ went over MaxReads or MaxFilters
 	DeleteEvent               []func(ctx context.Context, event *nostr.Event) error
 	OnEventSaved              []func(ctx context.Context, event *nostr.Event)
 	OnEphemeralEvent          []func(ctx context.Context, event *nostr.Event)
@@ -103,7 +106,7 @@ type Relay struct {
 	// also used for keeping track of who is listening to what
 	clients      map[*WebSocket][]listenerSpec
 	listeners    []listener
-	clientsMutex sync.Mutex
+	clientsMutex sync.RWMutex
 
 	// set this to true to support negentropy
 	Negentropy bool
@@ -114,6 +117,8 @@ type Relay struct {
 	httpServer *http.Server
 
 	// websocket options
+	MaxReads       int           // Cloistr: open REQs per connection.
+	MaxFilters     int           // Cloistr: filters per REQ.
 	WriteWait      time.Duration // Time allowed to write a message to the peer.
 	PongWait       time.Duration // Time allowed to read the next pong message from the peer.
 	PingPeriod     time.Duration // Send pings to peer with this period. Must be less than pongWait.

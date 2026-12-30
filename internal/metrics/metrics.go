@@ -344,3 +344,11 @@ func categorizeRejection(msg string) string {
 	}
 	return msg
 }
+
+var readsRefused = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "nostr_relay_reads_refused_total",
+	Help: "REQs refused for too many open subscriptions on a connection or too many filters",
+})
+
+// RecordReadRefused counts a REQ refused by the relay's MaxReads or MaxFilters.
+func RecordReadRefused() { readsRefused.Inc() }

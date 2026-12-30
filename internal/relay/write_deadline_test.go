@@ -15,7 +15,7 @@ import (
 
 // writeDeadlineRelay serves a relay that stores nothing, and dial opens a
 // connection to it with a small receive buffer.
-func writeDeadlineRelay(t *testing.T) (rl *khatru.Relay, dial func() *websocket.Conn) {
+func writeDeadlineRelay(t *testing.T, setup ...func(*khatru.Relay)) (rl *khatru.Relay, dial func() *websocket.Conn) {
 	t.Helper()
 	rl = khatru.NewRelay()
 	if rl.WriteWait != 5*time.Second {
@@ -23,6 +23,9 @@ func writeDeadlineRelay(t *testing.T) (rl *khatru.Relay, dial func() *websocket.
 	}
 	rl.WriteWait = 300 * time.Millisecond // to keep the test short
 	rl.StoreEvent = append(rl.StoreEvent, func(context.Context, *nostr.Event) error { return nil })
+	for _, s := range setup {
+		s(rl)
+	}
 	srv := httptest.NewServer(rl)
 	t.Cleanup(srv.Close)
 	dialer := websocket.Dialer{NetDial: func(network, addr string) (net.Conn, error) {

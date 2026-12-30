@@ -11,6 +11,7 @@ package khatru
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 
@@ -62,6 +63,19 @@ type openRead struct {
 	id     string
 	ctx    context.Context
 	cancel context.CancelCauseFunc
+}
+
+// tooMuch says why a REQ is refused before anything else is done with it, or "".
+func (rl *Relay) tooMuch(ws *WebSocket, req *nostr.ReqEnvelope) string {
+	if rl.MaxFilters > 0 && len(req.Filters) > rl.MaxFilters {
+		return fmt.Sprintf("invalid: a REQ can have at most %d filters", rl.MaxFilters)
+	}
+	rl.clientsMutex.RLock()
+	defer rl.clientsMutex.RUnlock()
+	if _, replaces := ws.reads[req.SubscriptionID]; !replaces && rl.MaxReads > 0 && len(ws.reads) >= rl.MaxReads {
+		return fmt.Sprintf("rate-limited: at most %d subscriptions can be open on one connection; close some first", rl.MaxReads)
+	}
+	return ""
 }
 
 // startRead opens the REQ named id. NIP-01: it replaces an open one of that name.
