@@ -334,7 +334,7 @@ func TestSweep_ContextCancellation(t *testing.T) {
 	}()
 
 	result, err := sw.Sweep(ctx)
-	if err != nil {
+	if err != nil && ctx.Err() == nil { // cancelled within a statement, it is an error
 		t.Fatalf("sweep: %v", err)
 	}
 

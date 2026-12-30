@@ -3,6 +3,7 @@ package groups
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/nbd-wtf/go-nostr"
@@ -25,7 +26,7 @@ func metadataEvt(kind int, pubkey string, dTag string, createdAt nostr.Timestamp
 
 func TestResolveOwner_GenesisOwner(t *testing.T) {
 	store := newMockStore()
-	owner := "abcdef0123456789" + "0000111122223333"
+	owner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	store.addEvent(metadataEvt(39000, owner, dtag, 1000))
@@ -66,8 +67,8 @@ func TestResolveOwner_NoEventsInStore(t *testing.T) {
 
 func TestResolveOwner_SingleTransfer(t *testing.T) {
 	store := newMockStore()
-	owner1 := "abcdef0123456789" + "0000111122223333"
-	owner2 := "bbbb000000000000" + "cccc111122223333"
+	owner1 := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	owner2 := "bbbb000000000000" + "cccc111122223333cccc111122223333cccc111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	store.addEvent(metadataEvt(39000, owner1, dtag, 1000,
@@ -85,9 +86,9 @@ func TestResolveOwner_SingleTransfer(t *testing.T) {
 
 func TestResolveOwner_MultiHopTransfer(t *testing.T) {
 	store := newMockStore()
-	o1 := "abcdef0123456789" + "0000111122223333"
-	o2 := "bbbb000000000000" + "cccc111122223333"
-	o3 := "dddd000000000000" + "eeee111122223333"
+	o1 := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	o2 := "bbbb000000000000" + "cccc111122223333cccc111122223333cccc111122223333"
+	o3 := "dddd000000000000" + "eeee111122223333eeee111122223333eeee111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	store.addEvent(metadataEvt(39000, o1, dtag, 1000, nostr.Tag{"transfer-to", o2}))
@@ -102,28 +103,54 @@ func TestResolveOwner_MultiHopTransfer(t *testing.T) {
 	}
 }
 
-func TestResolveOwner_CycleDetection(t *testing.T) {
-	store := newMockStore()
-	a := "abcdef0123456789" + "0000111122223333"
-	b := "bbbb000000000000" + "cccc111122223333"
-	dtag := "my-space-abcdef0123456789-a1b2c3d4"
-
-	store.addEvent(metadataEvt(39000, a, dtag, 1000, nostr.Tag{"transfer-to", b}))
-	store.addEvent(metadataEvt(39000, b, dtag, 2000, nostr.Tag{"transfer-to", a}))
-
-	got, err := ResolveOwner(context.Background(), store, dtag)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+// The relay keeps one kind 39000 per person: each case lists what is stored.
+func TestResolveOwner_HandedBack(t *testing.T) {
+	a := "abcdef0123456789" + strings.Repeat("a", 48)
+	b := strings.Repeat("b", 64)
+	c := strings.Repeat("c", 64)
+	to := func(pk string) nostr.Tag { return nostr.Tag{"transfer-to", pk} }
+	name := nostr.Tag{"name", "x"}
+	type step struct {
+		by  string
+		at  nostr.Timestamp
+		tag nostr.Tag
 	}
-	// Chain stops at b (cycle detected before revisiting a).
-	if got != b {
-		t.Errorf("expected b %s (cycle stops here), got %s", b, got)
+	for _, tc := range []struct {
+		name   string
+		stored []step
+		want   string
+	}{
+		{"handed back", []step{{a, 1000, to(b)}, {b, 2000, to(a)}}, a},
+		{"handed back, then renamed", []step{{b, 2000, to(a)}, {a, 3000, name}}, a},
+		{"a second time to the same person", []step{{b, 2000, to(a)}, {a, 3000, to(b)}}, b},
+		{"and on from there", []step{{a, 3000, to(b)}, {b, 4000, to(c)}}, c},
+		{"back from the third to the second", []step{{a, 1000, to(b)}, {b, 2000, to(c)}, {c, 3000, to(b)}}, b},
+		{"and to the first", []step{{a, 1000, to(b)}, {b, 2000, to(c)}, {c, 3000, to(a)}}, a},
+		{"a step from before it was theirs", []step{{b, 500, to(c)}, {a, 1000, to(b)}}, b},
+		{"a step of the same second", []step{{a, 1000, to(b)}, {b, 1000, to(c)}}, b},
+		{"not a key", []step{{a, 1000, to("npub1abc")}}, a},
+		{"to oneself", []step{{a, 1000, to(a)}}, a},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const dtag = "my-space-abcdef0123456789-a1b2c3d4"
+			store := newMockStore()
+			for _, s := range tc.stored {
+				store.addEvent(metadataEvt(39000, s.by, dtag, s.at, s.tag))
+			}
+			got, err := ResolveOwner(context.Background(), store, dtag)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("owner is %.8s, want %.8s", got, tc.want)
+			}
+		})
 	}
 }
 
 func TestResolveOwner_NoTransferTag(t *testing.T) {
 	store := newMockStore()
-	owner := "abcdef0123456789" + "0000111122223333"
+	owner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	// Owner's 39000 with no transfer-to tag.
@@ -142,7 +169,7 @@ func TestResolveOwner_NoTransferTag(t *testing.T) {
 
 func TestIsAuthorizedMetadataWriter_OwnerAllKinds(t *testing.T) {
 	store := newMockStore()
-	owner := "abcdef0123456789" + "0000111122223333"
+	owner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	store.addEvent(metadataEvt(39000, owner, dtag, 1000))
@@ -160,8 +187,8 @@ func TestIsAuthorizedMetadataWriter_OwnerAllKinds(t *testing.T) {
 
 func TestIsAuthorizedMetadataWriter_NonOwnerRefused(t *testing.T) {
 	store := newMockStore()
-	owner := "abcdef0123456789" + "0000111122223333"
-	stranger := "ffff000000000000" + "1111222233334444"
+	owner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	stranger := "ffff000000000000" + "111122223333444411112222333344441111222233334444"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	store.addEvent(metadataEvt(39000, owner, dtag, 1000))
@@ -179,8 +206,8 @@ func TestIsAuthorizedMetadataWriter_NonOwnerRefused(t *testing.T) {
 
 func TestIsAuthorizedMetadataWriter_DelegatedAdmin39002(t *testing.T) {
 	store := newMockStore()
-	owner := "abcdef0123456789" + "0000111122223333"
-	admin := "dddd000000000000" + "aaaa111122223333"
+	owner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	admin := "dddd000000000000" + "aaaa111122223333aaaa111122223333aaaa111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	store.addEvent(metadataEvt(39000, owner, dtag, 1000))
@@ -199,8 +226,8 @@ func TestIsAuthorizedMetadataWriter_DelegatedAdmin39002(t *testing.T) {
 
 func TestIsAuthorizedMetadataWriter_DelegatedAdminRefused39001(t *testing.T) {
 	store := newMockStore()
-	owner := "abcdef0123456789" + "0000111122223333"
-	admin := "dddd000000000000" + "aaaa111122223333"
+	owner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	admin := "dddd000000000000" + "aaaa111122223333aaaa111122223333aaaa111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	store.addEvent(metadataEvt(39000, owner, dtag, 1000))
@@ -220,8 +247,8 @@ func TestIsAuthorizedMetadataWriter_DelegatedAdminRefused39001(t *testing.T) {
 
 func TestIsAuthorizedMetadataWriter_NoDelegation(t *testing.T) {
 	store := newMockStore()
-	owner := "abcdef0123456789" + "0000111122223333"
-	random := "eeee000000000000" + "ffff111122223333"
+	owner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	random := "eeee000000000000" + "ffff111122223333ffff111122223333ffff111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	store.addEvent(metadataEvt(39000, owner, dtag, 1000))
@@ -250,7 +277,7 @@ func TestIsAuthorizedMetadataWriter_LegacyNoEventsRejects(t *testing.T) {
 
 func TestIsAuthorizedMetadataWriter_LegacyOwnerAllowed(t *testing.T) {
 	store := newMockStore()
-	owner := "abcdef0123456789" + "0000111122223333"
+	owner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
 	dtag := "test-77qwa6p"
 
 	store.addEvent(metadataEvt(39000, owner, dtag, 1000))
@@ -266,8 +293,8 @@ func TestIsAuthorizedMetadataWriter_LegacyOwnerAllowed(t *testing.T) {
 
 func TestIsAuthorizedMetadataWriter_LegacyNonOwnerRejected(t *testing.T) {
 	store := newMockStore()
-	owner := "abcdef0123456789" + "0000111122223333"
-	stranger := "ffff000000000000" + "1111222233334444"
+	owner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	stranger := "ffff000000000000" + "111122223333444411112222333344441111222233334444"
 	dtag := "test-77qwa6p"
 
 	store.addEvent(metadataEvt(39000, owner, dtag, 1000))
@@ -283,8 +310,8 @@ func TestIsAuthorizedMetadataWriter_LegacyNonOwnerRejected(t *testing.T) {
 
 func TestIsAuthorizedMetadataWriter_GenesisPrefix(t *testing.T) {
 	store := newMockStore() // empty
-	owner := "abcdef0123456789" + "0000111122223333"
-	stranger := "ffff000000000000" + "1111222233334444"
+	owner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	stranger := "ffff000000000000" + "111122223333444411112222333344441111222233334444"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	ok, err := IsAuthorizedMetadataWriter(context.Background(), store, dtag, 39000, owner)
@@ -307,26 +334,26 @@ func TestIsAuthorizedMetadataWriter_GenesisPrefix(t *testing.T) {
 // --- latestEventFrom ---
 
 func TestLatestEventFrom_SortsByCreatedAtDesc(t *testing.T) {
-	pk := "abcdef0123456789" + "0000111122223333"
+	pk := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
 	events := []*nostr.Event{
 		{PubKey: pk, CreatedAt: 100, ID: "aaa"},
 		{PubKey: pk, CreatedAt: 300, ID: "bbb"},
 		{PubKey: pk, CreatedAt: 200, ID: "ccc"},
 	}
-	got := latestEventFrom(events, pk)
+	got := latestEventFrom(events, pk, notTransferred)
 	if got.ID != "bbb" {
 		t.Errorf("expected event bbb (highest created_at), got %s", got.ID)
 	}
 }
 
 func TestLatestEventFrom_TiebreakByID(t *testing.T) {
-	pk := "abcdef0123456789" + "0000111122223333"
+	pk := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
 	events := []*nostr.Event{
 		{PubKey: pk, CreatedAt: 100, ID: "aaa"},
 		{PubKey: pk, CreatedAt: 100, ID: "zzz"},
 		{PubKey: pk, CreatedAt: 100, ID: "mmm"},
 	}
-	got := latestEventFrom(events, pk)
+	got := latestEventFrom(events, pk, notTransferred)
 	if got.ID != "zzz" {
 		t.Errorf("expected event zzz (highest ID tiebreak), got %s", got.ID)
 	}
@@ -336,7 +363,7 @@ func TestLatestEventFrom_NoCandidates(t *testing.T) {
 	events := []*nostr.Event{
 		{PubKey: "other", CreatedAt: 100, ID: "aaa"},
 	}
-	got := latestEventFrom(events, "nobody")
+	got := latestEventFrom(events, "nobody", notTransferred)
 	if got != nil {
 		t.Errorf("expected nil for no candidates, got %v", got)
 	}
@@ -381,7 +408,7 @@ func TestGetTagValue_ShortTag(t *testing.T) {
 
 func TestResolveOwner_LegacyWithEvents(t *testing.T) {
 	store := newMockStore()
-	owner := "abcdef0123456789" + "0000111122223333"
+	owner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
 	dtag := "test-project-t9mn5b1"
 
 	store.addEvent(metadataEvt(39000, owner, dtag, 1000))
@@ -397,8 +424,8 @@ func TestResolveOwner_LegacyWithEvents(t *testing.T) {
 
 func TestResolveOwner_LegacyMultipleAuthorsUsesEarliest(t *testing.T) {
 	store := newMockStore()
-	realOwner := "abcdef0123456789" + "0000111122223333"
-	latecomer := "ffff000000000000" + "1111222233334444"
+	realOwner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	latecomer := "ffff000000000000" + "111122223333444411112222333344441111222233334444"
 	dtag := "test-project-t9mn5b1"
 
 	store.addEvent(metadataEvt(39000, realOwner, dtag, 1000))
@@ -415,8 +442,8 @@ func TestResolveOwner_LegacyMultipleAuthorsUsesEarliest(t *testing.T) {
 
 func TestResolveOwner_LegacyWithTransfer(t *testing.T) {
 	store := newMockStore()
-	owner1 := "abcdef0123456789" + "0000111122223333"
-	owner2 := "bbbb000000000000" + "cccc111122223333"
+	owner1 := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	owner2 := "bbbb000000000000" + "cccc111122223333cccc111122223333cccc111122223333"
 	dtag := "my-group-3cxnejl"
 
 	store.addEvent(metadataEvt(39000, owner1, dtag, 1000,
@@ -466,8 +493,8 @@ func TestEarliestEvent_Nil(t *testing.T) {
 // --- Space admin tag format (permissions at index 2, no role label) ---
 
 func TestIsAuthorizedMetadataWriter_SpaceTagFormats(t *testing.T) {
-	owner := "abcdef0123456789" + "0000111122223333"
-	admin := "dddd000000000000" + "aaaa111122223333"
+	owner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	admin := "dddd000000000000" + "aaaa111122223333aaaa111122223333aaaa111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	// Space's buildAdminTags writes ["p", pubkey, ...permissions] with no

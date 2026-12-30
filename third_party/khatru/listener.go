@@ -24,6 +24,8 @@ type listener struct {
 }
 
 func (rl *Relay) GetListeningFilters() []nostr.Filter {
+	rl.clientsMutex.RLock()
+	defer rl.clientsMutex.RUnlock()
 	respfilters := make([]nostr.Filter, len(rl.listeners))
 	for i, l := range rl.listeners {
 		respfilters[i] = l.filter
@@ -147,19 +149,34 @@ func (rl *Relay) removeClientAndListeners(ws *WebSocket) {
 }
 
 // returns how many listeners were notified
+// notifyListeners sends event to every listener it matches, and returns how many.
+//
+// Cloistr: adding and removing listeners moves entries about in place, so the
+// matching ones are copied under the lock. writeLive never waits for a client.
 func (rl *Relay) notifyListeners(event *nostr.Event) int {
 	count := 0
 listenersloop:
-	for _, listener := range rl.listeners {
-		if listener.filter.Matches(event) {
-			for _, pb := range rl.PreventBroadcast {
-				if pb(listener.ws, event) {
-					continue listenersloop
-				}
+	for _, listener := range rl.matchingListeners(event) {
+		for _, pb := range rl.PreventBroadcast {
+			if pb(listener.ws, event) {
+				continue listenersloop
 			}
-			listener.ws.WriteJSON(nostr.EventEnvelope{SubscriptionID: &listener.id, Event: *event})
+		}
+		if listener.ws.writeLive(nostr.EventEnvelope{SubscriptionID: &listener.id, Event: *event}) {
 			count++
 		}
 	}
 	return count
+}
+
+func (rl *Relay) matchingListeners(event *nostr.Event) []listener {
+	rl.clientsMutex.RLock()
+	defer rl.clientsMutex.RUnlock()
+	var matching []listener
+	for _, listener := range rl.listeners {
+		if listener.filter.Matches(event) {
+			matching = append(matching, listener)
+		}
+	}
+	return matching
 }

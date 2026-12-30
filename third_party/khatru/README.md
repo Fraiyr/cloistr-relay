@@ -19,6 +19,15 @@ the EOSE or the count, so the change has to be in here.
 - `responding.go`, `handlers.go`: a failed or refused REQ or COUNT ends in
   CLOSED. A COUNT uses HyperLogLog only if the relay has a `CountEventsHLL`;
   upstream answers 0 without one.
+- `adding.go`: a `d` tag without a value counts as empty.
+- `fault.go`: a fault while serving a connection closes that connection and
+  calls the `OnFault` hook.
+- `outgoing.go` (ours): one writer per connection with bounded queues, so that
+  nobody waits for a slow client. Every write has a deadline, `WriteWait`, now
+  5 s; upstream never uses it. A failed write closes the connection.
+- `responding.go`: `"limit":0` no longer skips `RejectFilter`.
+- `relay.go`: `MaxReads` and `MaxFilters`.
+- `listener.go`: listeners are read under the lock that guards them.
 - `handlers.go`, `listener.go`, `websocket.go`: a cancelled REQ says nothing
   more. Upstream still sends its EOSE, and a client that has reused the name
   takes it for the new REQ's. REQ and CLOSE now take effect in the order they

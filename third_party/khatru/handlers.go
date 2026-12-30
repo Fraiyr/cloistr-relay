@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -65,6 +66,11 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 		rl.Log.Printf("failed to upgrade websocket: %v\n", err)
 		return
 	}
+	// Cloistr: a deadline ends when a write reaches this buffer, so a large one
+	// makes a slow but healthy client look stuck.
+	if tcp, ok := conn.NetConn().(*net.TCPConn); ok {
+		_ = tcp.SetWriteBuffer(64 << 10)
+	}
 
 	ticker := time.NewTicker(rl.PingPeriod)
 
@@ -74,6 +80,9 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 
 	ws := &WebSocket{
 		conn:               conn,
+		answers:            make(chan outgoing, maxAnswersWaiting),
+		live:               make(chan outgoing, maxLiveWaiting),
+		writeWait:          rl.WriteWait,
 		Request:            r,
 		Challenge:          hex.EncodeToString(challenge),
 		negentropySessions: xsync.NewMapOf[string, *NegentropySession](),
@@ -106,7 +115,13 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	go func() {
+		defer rl.closeOnFault(ws)
+		ws.writeQueued()
+	}()
+
+	go func() {
 		defer kill()
+		defer rl.closeOnFault(ws)
 
 		ws.conn.SetReadLimit(rl.MaxMessageSize)
 		ws.conn.SetReadDeadline(time.Now().Add(rl.PongWait))
@@ -158,6 +173,14 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 					ws.WriteJSON(nostr.ClosedEnvelope{SubscriptionID: env.SubscriptionID, Reason: "invalid: a subscription name has at most 64 characters"})
 					continue
 				}
+				if reason := rl.tooMuch(ws, env); reason != "" {
+					if rl.OnReadRefused != nil {
+						rl.OnReadRefused()
+					}
+					rl.endRead(ws, env.SubscriptionID) // it would have replaced this one
+					ws.WriteJSON(nostr.ClosedEnvelope{SubscriptionID: env.SubscriptionID, Reason: reason})
+					continue
+				}
 				read = rl.startRead(ctx, ws, env.SubscriptionID)
 			case *nostr.CloseEnvelope:
 				rl.endRead(ws, string(*env))
@@ -166,6 +189,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 
 			// then delegate to the goroutine
 			go func(message string) {
+				defer rl.closeOnFault(ws)
 				if err != nil {
 					if err == nostr.UnknownLabel && rl.Negentropy {
 						envelope = nip77.ParseNegMessage(message)
@@ -340,6 +364,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 					}
 
 					go func() {
+						defer rl.closeOnFault(ws)
 						// when all events have been loaded from databases and dispatched we can fire the EOSE message
 						eose.Wait()
 						rl.finishRequest(ws, read)

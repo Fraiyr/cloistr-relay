@@ -77,15 +77,7 @@ func (rl *Relay) handleNormal(ctx context.Context, evt *nostr.Event) (skipBroadc
 	} else {
 		// Check to see if the event has been deleted by address
 		for _, query := range rl.QueryEvents {
-			dTagValue := ""
-			for _, tag := range evt.Tags {
-				if len(tag) > 0 && tag[0] == "d" {
-					dTagValue = tag[1]
-					break
-				}
-			}
-
-			address := fmt.Sprintf("%d:%s:%s", evt.Kind, evt.PubKey, dTagValue)
+			address := fmt.Sprintf("%d:%s:%s", evt.Kind, evt.PubKey, evt.Tags.GetD())
 			ch, err := query(ctx, nostr.Filter{
 				Kinds:   []int{5},
 				Authors: []string{evt.PubKey}, // Cloistr: as above

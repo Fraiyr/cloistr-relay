@@ -4,14 +4,19 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/fasthttp/websocket"
 	"github.com/puzpuzpuz/xsync/v3"
 )
 
 type WebSocket struct {
-	conn  *websocket.Conn
-	mutex sync.Mutex
+	conn *websocket.Conn
+
+	// Cloistr: what waits to be written; see outgoing.go.
+	answers   chan outgoing
+	live      chan outgoing
+	writeWait time.Duration // the relay's WriteWait
 
 	// original request
 	Request *http.Request
@@ -32,18 +37,4 @@ type WebSocket struct {
 	reads map[string]*openRead
 
 	authLock sync.Mutex
-}
-
-func (ws *WebSocket) WriteJSON(any any) error {
-	ws.mutex.Lock()
-	err := ws.conn.WriteJSON(any)
-	ws.mutex.Unlock()
-	return err
-}
-
-func (ws *WebSocket) WriteMessage(t int, b []byte) error {
-	ws.mutex.Lock()
-	err := ws.conn.WriteMessage(t, b)
-	ws.mutex.Unlock()
-	return err
 }

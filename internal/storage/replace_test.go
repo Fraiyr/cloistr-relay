@@ -130,7 +130,7 @@ var schemaSeq atomic.Int64
 // newWritePath serves a relay wired like main: eventstore store/delete/query,
 // tombstone on delete, the republish guard, the replace path, and optionally
 // the event budget, all on a fresh schema.
-func newWritePath(t *testing.T, budget time.Duration) *writePath {
+func newWritePath(t *testing.T, budget time.Duration, checks ...func(context.Context, *nostr.Event) (bool, string)) *writePath {
 	t.Helper()
 	url := testDBURL(t)
 	admin, err := sql.Open("postgres", url)
@@ -185,6 +185,7 @@ func newWritePath(t *testing.T, budget time.Duration) *writePath {
 	r.RejectEvent = append(r.RejectEvent, storage.RejectRepublishedDeletionEvent(func(ctx context.Context, id string) (bool, error) {
 		return storage.IsTombstoned(ctx, counted, id)
 	}))
+	r.RejectEvent = append(r.RejectEvent, checks...)
 	storage.WireReplace(r, counted)
 	storage.WireDeletion(r, counted)
 	if budget > 0 {
