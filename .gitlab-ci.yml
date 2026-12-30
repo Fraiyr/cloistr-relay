@@ -51,7 +51,9 @@ test:unit:
     # Without it a package that skipped every test still prints "ok", which
     # is how the replace tests went unrun. internal/testdb fails, rather than
     # skips, an unreachable database when CI=true.
-    GO_TEST_EXTRA: "-v"
+    # -p 1: packages share this one database and create the same tables. Side by
+    # side they collide ("tuple concurrently updated", pipeline 61068).
+    GO_TEST_EXTRA: "-v -p 1"
 
 lint:
   extends: [.go-lint, .cloistr-rules]

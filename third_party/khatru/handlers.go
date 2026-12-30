@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -64,6 +65,11 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		rl.Log.Printf("failed to upgrade websocket: %v\n", err)
 		return
+	}
+	// Cloistr: a deadline ends when a write reaches this buffer, so a large one
+	// makes a slow but healthy client look stuck.
+	if tcp, ok := conn.NetConn().(*net.TCPConn); ok {
+		_ = tcp.SetWriteBuffer(64 << 10)
 	}
 
 	ticker := time.NewTicker(rl.PingPeriod)
