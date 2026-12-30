@@ -70,12 +70,13 @@ func TestReaderRunsTheLibrarysQuery(t *testing.T) {
 	}
 }
 
-// A connection that breaks between rows must not look like the end of them.
+// A connection that breaks between rows must not look like the end of them, and
+// the rows before it are not sent: half an answer is of no use.
 func TestReaderReportsABrokenConnection(t *testing.T) {
 	for _, tc := range []struct {
 		end  error
 		want string
-	}{{io.EOF, "EOSE"}, {errors.New("connection reset by peer"), "CLOSED"}} {
+	}{{io.EOF, "EVENT EVENT EOSE"}, {errors.New("connection reset by peer"), "CLOSED"}} {
 		r, _, _ := reader(2, tc.end)
 		relay := khatru.NewRelay()
 		relay.QueryEvents = append(relay.QueryEvents, r.QueryEvents)
@@ -88,16 +89,17 @@ func TestReaderReportsABrokenConnection(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got []string
-		for len(got) < 3 {
+		for last := ""; last != "EOSE" && last != "CLOSED"; {
 			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 			_, data, err := conn.ReadMessage()
 			if err != nil {
 				t.Fatal(err)
 			}
-			got = append(got, strings.Split(string(data), `"`)[1])
+			last = strings.Split(string(data), `"`)[1]
+			got = append(got, last)
 		}
-		if s := strings.Join(got, " "); s != "EVENT EVENT "+tc.want {
-			t.Errorf("after %v: %q, want %s last", tc.end, s, tc.want)
+		if s := strings.Join(got, " "); s != tc.want {
+			t.Errorf("after %v: %q, want %s", tc.end, s, tc.want)
 		}
 		_ = conn.Close()
 		srv.Close()
