@@ -74,7 +74,11 @@ func (rl *Relay) addListenerLocked(
 func (rl *Relay) removeListenerId(ws *WebSocket, id string) {
 	rl.clientsMutex.Lock()
 	defer rl.clientsMutex.Unlock()
+	rl.removeListenerIdLocked(ws, id)
+}
 
+// removeListenerIdLocked is removeListenerId for a caller that holds clientsMutex.
+func (rl *Relay) removeListenerIdLocked(ws *WebSocket, id string) {
 	if specs, ok := rl.clients[ws]; ok {
 		// swap delete specs that match this id
 		for s := len(specs) - 1; s >= 0; s-- {
