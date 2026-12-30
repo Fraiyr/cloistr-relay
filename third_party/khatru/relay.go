@@ -60,6 +60,7 @@ type Relay struct {
 	OverwriteDeletionOutcome  []func(ctx context.Context, target *nostr.Event, deletion *nostr.Event) (acceptDeletion bool, msg string)
 	StoreEvent                []func(ctx context.Context, event *nostr.Event) error
 	ReplaceEvent              []func(ctx context.Context, event *nostr.Event) error
+	DeletionRequest           []func(ctx context.Context, event *nostr.Event) error // Cloistr: see adding.go
 	DeleteEvent               []func(ctx context.Context, event *nostr.Event) error
 	OnEventSaved              []func(ctx context.Context, event *nostr.Event)
 	OnEphemeralEvent          []func(ctx context.Context, event *nostr.Event)

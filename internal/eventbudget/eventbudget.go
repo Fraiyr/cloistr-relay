@@ -17,9 +17,9 @@
 // may still finish later, so the message says the save was not confirmed; a
 // retry of a stored event is answered as a duplicate.
 //
-// Not covered: a kind-5 deletion request's own lookups and deletes, which
-// khatru runs (handleDeleteRequest) before any RejectEvent hook, so before the
-// event's clock starts; and OnEventSaved hooks registered after Apply.
+// Not covered: OnEventSaved hooks registered after Apply, and, where no
+// DeletionRequest hook is registered, a kind-5's own lookups and deletes, which
+// khatru then runs before the event's clock starts.
 package eventbudget
 
 import (
@@ -92,6 +92,9 @@ func (b *Budget) Apply(r *khatru.Relay) {
 	}
 	for i, h := range r.ReplaceEvent {
 		r.ReplaceEvent[i] = b.wrapReplace(h)
+	}
+	for i, h := range r.DeletionRequest {
+		r.DeletionRequest[i] = b.wrapReplace(h)
 	}
 	r.OnEventSaved = []func(context.Context, *nostr.Event){b.afterSave(r.OnEventSaved), b.finish}
 	// Ephemeral events run the RejectEvent hooks but never OnEventSaved.
@@ -281,7 +284,8 @@ func (b *Budget) wrapDelete(h func(context.Context, *nostr.Event) error) func(co
 	}
 }
 
-// wrapReplace bounds a ReplaceEvent hook (the single-transaction replace).
+// wrapReplace bounds a ReplaceEvent or DeletionRequest hook (the
+// single-transaction replace and deletion).
 //
 // The hook runs on a context the deadline does not cancel, carrying a commit
 // gate: cancelling a lib/pq transaction mid-statement neither unblocks it nor

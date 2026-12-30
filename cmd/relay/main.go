@@ -336,7 +336,8 @@ func main() {
 			afterReplace = append(afterReplace, eventPubSub.CreateStoreEventHook())
 		}
 		storage.WireReplace(r, db.DB.DB, afterReplace...)
-		log.Println("Replaceable events: single-transaction replace")
+		storage.WireDeletion(r, db.DB.DB, afterReplace...)
+		log.Println("Replaceable events and deletions: one transaction each")
 	}
 
 	// Initialize NIP-86 management store early so it can be passed to the

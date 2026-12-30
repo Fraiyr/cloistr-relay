@@ -230,7 +230,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 					var writeErr error
 					var skipBroadcast bool
 
-					if env.Event.Kind == 5 {
+					if env.Event.Kind == 5 && len(srl.DeletionRequest) == 0 {
 						// this always returns "blocked: " whenever it returns an error
 						writeErr = srl.handleDeleteRequest(ctx, &env.Event)
 					}

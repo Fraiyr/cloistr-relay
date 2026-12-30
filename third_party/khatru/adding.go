@@ -36,8 +36,9 @@ func (rl *Relay) handleNormal(ctx context.Context, evt *nostr.Event) (skipBroadc
 	// Check to see if the event has been deleted by ID
 	for _, query := range rl.QueryEvents {
 		ch, err := query(ctx, nostr.Filter{
-			Kinds: []int{5},
-			Tags:  nostr.TagMap{"#e": []string{evt.ID}},
+			Kinds:   []int{5},
+			Authors: []string{evt.PubKey}, // Cloistr: or anyone could block the event
+			Tags:    nostr.TagMap{"#e": []string{evt.ID}},
 		})
 		if err != nil {
 			continue
@@ -51,8 +52,18 @@ func (rl *Relay) handleNormal(ctx context.Context, evt *nostr.Event) (skipBroadc
 	}
 
 	// will store
-	// regular kinds are just saved directly
-	if nostr.IsRegularKind(evt.Kind) {
+	if evt.Kind == 5 && len(rl.DeletionRequest) > 0 {
+		// Cloistr: these delete the named events and store the deletion, together
+		for _, handle := range rl.DeletionRequest {
+			if err := handle(ctx, evt); err != nil {
+				if err == eventstore.ErrDupEvent {
+					return true, nil
+				}
+				return false, fmt.Errorf("%s", nostr.NormalizeOKMessage(err.Error(), "error"))
+			}
+		}
+	} else if nostr.IsRegularKind(evt.Kind) {
+		// regular kinds are just saved directly
 		for _, store := range rl.StoreEvent {
 			if err := store(ctx, evt); err != nil {
 				switch err {
@@ -76,9 +87,10 @@ func (rl *Relay) handleNormal(ctx context.Context, evt *nostr.Event) (skipBroadc
 
 			address := fmt.Sprintf("%d:%s:%s", evt.Kind, evt.PubKey, dTagValue)
 			ch, err := query(ctx, nostr.Filter{
-				Kinds: []int{5},
-				Since: &evt.CreatedAt,
-				Tags:  nostr.TagMap{"#a": []string{address}},
+				Kinds:   []int{5},
+				Authors: []string{evt.PubKey}, // Cloistr: as above
+				Since:   &evt.CreatedAt,
+				Tags:    nostr.TagMap{"#a": []string{address}},
 			})
 			if err != nil {
 				continue

@@ -25,6 +25,10 @@ the EOSE or the count, so the change has to be in here.
   were sent, and a REQ replaces an open one of the same name (NIP-01). A REQ
   that is refused or fails leaves no listener behind, and a name has at most 64
   characters (NIP-01).
+- `adding.go`, `handlers.go`, `relay.go`: the `DeletionRequest` hook, which
+  handles a kind 5 as a whole, after the write checks; without one, khatru does
+  it as before. A stored deletion stops an event only if the event's own author
+  signed it.
 - `negentropy.go`: a failed NIP-77 read is an error, not an empty set.
 
 The exact copy is its own commit, de43d1b9, so

@@ -186,6 +186,7 @@ func newWritePath(t *testing.T, budget time.Duration) *writePath {
 		return storage.IsTombstoned(ctx, counted, id)
 	}))
 	storage.WireReplace(r, counted)
+	storage.WireDeletion(r, counted)
 	if budget > 0 {
 		eventbudget.New(budget).Apply(r)
 	}
