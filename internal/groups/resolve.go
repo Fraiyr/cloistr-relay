@@ -61,7 +61,7 @@ func ResolveOwner(ctx context.Context, q EventQuerier, dTag string) (string, err
 }
 
 // resolveOwnerSince is ResolveOwner, and the created_at of the hand-over that
-// made them the owner: notTransferred for one who never got it from anybody.
+// last made them the owner: notTransferred for one who never got it from anybody.
 func resolveOwnerSince(ctx context.Context, q EventQuerier, dTag string) (string, nostr.Timestamp, error) {
 	match := ownerPattern.FindStringSubmatch(dTag)
 
@@ -132,6 +132,14 @@ func walkTransferChain(events []*nostr.Event, creator string) (owner string, sin
 			break
 		}
 		owner, since = successor, latest.CreatedAt
+	}
+	// One 39000 is kept per person. Once an owner who got the group back edits
+	// it, their own hand-over is gone and the walk ends with them at once. The
+	// hand-over back is still there, and says since when.
+	for _, evt := range events {
+		if evt.PubKey != owner && evt.CreatedAt > since && getTagValue(evt, "transfer-to") == owner {
+			since = evt.CreatedAt
+		}
 	}
 	return owner, since
 }

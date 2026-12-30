@@ -425,7 +425,17 @@ func TestRejectExternalMetadata_HandedBack(t *testing.T) {
 	}
 	check(39002, admin, false)
 
-	store.addEvent(metadataEvent(39001, ownerA, dtag, 2100, names))
+	// A edits the group, which replaces A's own hand-over to B.
+	edited := newMockStore()
+	edited.addEvent(metadataEvent(39001, ownerA, dtag, 900, names))
+	edited.addEvent(metadataEvent(39000, ownerB, dtag, 2000, nostr.Tag{"transfer-to", ownerA}))
+	edited.addEvent(metadataEvent(39000, ownerA, dtag, 3000, nostr.Tag{"name", "x"}))
+	reject = RejectExternalMetadata("relay-pubkey", edited)
+	check(39000, ownerA, true)
+	check(39000, ownerB, false)
+	check(39002, admin, false)
+
+	edited.addEvent(metadataEvent(39001, ownerA, dtag, 3100, names))
 	check(39002, admin, true)
 }
 
