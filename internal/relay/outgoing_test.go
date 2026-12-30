@@ -34,11 +34,13 @@ func TestBroadcastNeverWaits(t *testing.T) {
 		rl.OnClientDropped = func(why string) { dropped <- why }
 	})
 	slowReader(t, rl, dial())
+	evt := &nostr.Event{Kind: 1, Content: strings.Repeat("x", 100_000), Tags: nostr.Tags{}}
 	start := time.Now()
 	for range 1500 { // more than waits for one client, so it is closed
-		rl.BroadcastEvent(&nostr.Event{Kind: 1, Content: strings.Repeat("x", 100_000), Tags: nostr.Tags{}})
+		rl.BroadcastEvent(evt)
 	}
-	if took := time.Since(start); took > 2*time.Second {
+	// Waiting would take the hour above. A busy CI machine took 3 s without it.
+	if took := time.Since(start); took > 30*time.Second {
 		t.Errorf("took %v", took)
 	}
 	waitForListeners(t, rl, 0)
