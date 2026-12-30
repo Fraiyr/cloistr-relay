@@ -48,6 +48,7 @@ func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGr
 		}
 
 		go func(ch chan *nostr.Event) {
+			defer rl.closeOnFault(ws)
 			for event := range ch {
 				for _, ovw := range rl.OverwriteResponseEvent {
 					ovw(ctx, event)

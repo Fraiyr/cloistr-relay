@@ -19,6 +19,8 @@ the EOSE or the count, so the change has to be in here.
 - `responding.go`, `handlers.go`: a failed or refused REQ or COUNT ends in
   CLOSED. A COUNT uses HyperLogLog only if the relay has a `CountEventsHLL`;
   upstream answers 0 without one.
+- `adding.go`: a `d` tag without a value counts as empty.
+- `fault.go`: a fault while serving a connection closes that connection.
 - `negentropy.go`: a failed NIP-77 read is an error, not an empty set.
 
 The exact copy is its own commit, de43d1b9, so

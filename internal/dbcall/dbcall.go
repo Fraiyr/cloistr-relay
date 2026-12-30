@@ -17,6 +17,8 @@ package dbcall
 import (
 	"context"
 	"time"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/fault"
 )
 
 // WithDeadline calls fn with a context that expires after d, and returns no
@@ -25,19 +27,14 @@ func WithDeadline[T any](parent context.Context, d time.Duration, fn func(ctx co
 	ctx, cancel := context.WithTimeout(parent, d)
 	defer cancel()
 
-	type result struct {
-		v   T
-		err error
-	}
-	ch := make(chan result, 1) // buffered: an abandoned call must not block forever on send
-	go func() {
-		v, err := fn(ctx)
-		ch <- result{v, err}
-	}()
+	var v T
+	var err error
+	done := fault.Go(func() { v, err = fn(ctx) })
 
 	select {
-	case r := <-ch:
-		return r.v, r.err
+	case f := <-done:
+		fault.Raise(f)
+		return v, err
 	case <-ctx.Done():
 		var zero T
 		return zero, ctx.Err()

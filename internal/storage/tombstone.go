@@ -16,6 +16,8 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/fault"
 )
 
 // Tombstones record the ids of events this relay has deleted, so a saved copy
@@ -177,14 +179,14 @@ func lookupWithDeadline(parent context.Context, lookup TombstoneLookup, id strin
 	lookupStart := time.Now()
 	defer func() { tombstoneLookupSeconds.Observe(time.Since(lookupStart).Seconds()) }()
 
-	ch := make(chan lookupResult, 1)
-	go func() {
+	var r lookupResult
+	done := fault.Go(func() {
 		defer func() { <-tombstoneLookupSem }()
-		deleted, err := lookup(ctx, id)
-		ch <- lookupResult{deleted, err}
-	}()
+		r.deleted, r.err = lookup(ctx, id)
+	})
 	select {
-	case r := <-ch:
+	case f := <-done:
+		fault.Raise(f)
 		return r.deleted, r.err
 	case <-ctx.Done():
 		return false, ctx.Err()

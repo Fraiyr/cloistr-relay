@@ -106,6 +106,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 
 	go func() {
 		defer kill()
+		defer rl.closeOnFault(ws)
 
 		ws.conn.SetReadLimit(rl.MaxMessageSize)
 		ws.conn.SetReadDeadline(time.Now().Add(rl.PongWait))
@@ -150,6 +151,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 
 			// then delegate to the goroutine
 			go func(message string) {
+				defer rl.closeOnFault(ws)
 				if err != nil {
 					if err == nostr.UnknownLabel && rl.Negentropy {
 						envelope = nip77.ParseNegMessage(message)
@@ -325,6 +327,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 					}
 
 					go func() {
+						defer rl.closeOnFault(ws)
 						// when all events have been loaded from databases and dispatched we can fire the EOSE message
 						eose.Wait()
 						rl.finishRequest(reqCtx, ws, env.SubscriptionID)
