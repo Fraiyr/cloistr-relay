@@ -19,6 +19,10 @@ the EOSE or the count, so the change has to be in here.
 - `responding.go`, `handlers.go`: a failed or refused REQ or COUNT ends in
   CLOSED. A COUNT uses HyperLogLog only if the relay has a `CountEventsHLL`;
   upstream answers 0 without one.
+- `handlers.go`, `listener.go`, `websocket.go`: a cancelled REQ says nothing
+  more. Upstream still sends its EOSE, and a client that has reused the name
+  takes it for the new REQ's. REQ and CLOSE now take effect in the order they
+  were sent, and a REQ replaces an open one of the same name (NIP-01).
 - `negentropy.go`: a failed NIP-77 read is an error, not an empty set.
 
 The exact copy is its own commit, de43d1b9, so

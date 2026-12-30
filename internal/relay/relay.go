@@ -81,11 +81,11 @@ func NewRelay(cfg *config.Config, db *postgresql.PostgresBackend, searchPtr *ato
 	// Wire up the PostgreSQL backend for event storage
 	relay.StoreEvent = append(relay.StoreEvent, db.SaveEvent)
 	relay.DeleteEvent = append(relay.DeleteEvent, db.DeleteEvent)
-	relay.CountEvents = append(relay.CountEvents, db.CountEvents)
 	var reader *storage.Reader
 	if db != nil { // nil in tests that never reach the store
 		reader = storage.NewReader(db)
 	}
+	relay.CountEvents = append(relay.CountEvents, reader.CountEvents)
 
 	// Wire up query handlers with NIP-50 search and NIP-40 expiration filtering
 	relay.QueryEvents = append(relay.QueryEvents, func(ctx context.Context, filter nostr.Filter) (chan *nostr.Event, error) {
@@ -175,11 +175,11 @@ func NewRelayWithOptions(cfg *config.Config, db *postgresql.PostgresBackend, sea
 		relay.StoreEvent = append(relay.StoreEvent, db.SaveEvent)
 	}
 	relay.DeleteEvent = append(relay.DeleteEvent, db.DeleteEvent)
-	relay.CountEvents = append(relay.CountEvents, db.CountEvents)
 	var reader *storage.Reader
 	if db != nil { // nil in tests that never reach the store
 		reader = storage.NewReader(db)
 	}
+	relay.CountEvents = append(relay.CountEvents, reader.CountEvents)
 
 	// Wire up query handlers with caching, NIP-50 search, and NIP-40 expiration filtering
 	relay.QueryEvents = append(relay.QueryEvents, func(ctx context.Context, filter nostr.Filter) (chan *nostr.Event, error) {

@@ -53,15 +53,45 @@ func (rl *Relay) readErrorReason(ctx context.Context, err error) string {
 	return CouldNotRead
 }
 
-// finishRequest ends the stored events of a REQ: EOSE only if all were read.
+// startRead opens the REQ named id. NIP-01: it replaces an open one of that name.
+func (rl *Relay) startRead(ctx context.Context, ws *WebSocket, id string) (context.Context, context.CancelCauseFunc) {
+	rl.endRead(ws, id)
+	ctx, cancel := context.WithCancelCause(watchRead(ctx))
+	ws.reads[id] = cancel
+	return ctx, cancel
+}
+
+// endRead stops the REQ named id, also one that has no listener yet.
+func (rl *Relay) endRead(ws *WebSocket, id string) {
+	if cancel, ok := ws.reads[id]; ok {
+		cancel(ErrSubscriptionClosedByClient)
+		delete(ws.reads, id)
+	}
+	rl.removeListenerId(ws, id)
+}
+
+// addListenerIfOpen is addListener, unless endRead came first: that has already
+// removed the REQ's listeners and will not come back for this one.
+func (rl *Relay) addListenerIfOpen(ctx context.Context, ws *WebSocket, id string, subrelay *Relay, filter nostr.Filter, cancel context.CancelCauseFunc) {
+	rl.clientsMutex.Lock()
+	defer rl.clientsMutex.Unlock()
+	if ctx.Err() == nil {
+		rl.addListenerLocked(ws, id, subrelay, filter, cancel)
+	}
+}
+
+// finishRequest ends the stored events of a REQ: EOSE only if all were read,
+// and nothing if the client cancelled it.
 func (rl *Relay) finishRequest(ctx context.Context, ws *WebSocket, id string) {
+	if ctx.Err() != nil {
+		// The client closed the subscription or left. It may have opened a new one
+		// under the same name, and an answer now would look like that one's.
+		return
+	}
 	err := readFailure(ctx)
 	if err == nil {
 		ws.WriteJSON(nostr.EOSEEnvelope(id))
 		return
-	}
-	if ctx.Err() != nil {
-		return // the client closed the subscription or left, and that stopped the read
 	}
 	reason := rl.readErrorReason(ctx, err)
 	rl.removeListenerId(ws, id)

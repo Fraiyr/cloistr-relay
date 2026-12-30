@@ -109,3 +109,23 @@ func TestReaderPassesOnARefusedFilter(t *testing.T) {
 		t.Errorf("error %v", err)
 	}
 }
+
+// "#e":[] asks for one of no values: nothing matches it. That is an answer, not
+// a failure, and must not cost the client the other filters of the same REQ.
+func TestAnEmptyTagListMatchesNothing(t *testing.T) {
+	r, query, _ := reader(2, io.EOF)
+	none := nostr.Filter{Kinds: []int{1}, Tags: nostr.TagMap{"e": {}}}
+	ch, err := r.QueryEvents(context.Background(), none)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for evt := range ch {
+		t.Errorf("matched %v", evt)
+	}
+	if n, err := r.CountEvents(context.Background(), none); n != 0 || err != nil {
+		t.Errorf("counted %d, %v", n, err)
+	}
+	if *query != "" {
+		t.Errorf("the database was asked %q", *query)
+	}
+}

@@ -28,6 +28,10 @@ type WebSocket struct {
 	// nip77
 	negentropySessions *xsync.MapOf[string, *NegentropySession]
 
+	// Cloistr: ends the open REQ of each name. Only the goroutine that receives
+	// this connection's messages uses it.
+	reads map[string]context.CancelCauseFunc
+
 	authLock sync.Mutex
 }
 

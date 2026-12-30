@@ -42,7 +42,17 @@ func (rl *Relay) addListener(
 ) {
 	rl.clientsMutex.Lock()
 	defer rl.clientsMutex.Unlock()
+	rl.addListenerLocked(ws, id, subrelay, filter, cancel)
+}
 
+// addListenerLocked is addListener for a caller that holds clientsMutex.
+func (rl *Relay) addListenerLocked(
+	ws *WebSocket,
+	id string,
+	subrelay *Relay,
+	filter nostr.Filter,
+	cancel context.CancelCauseFunc,
+) {
 	if specs, ok := rl.clients[ws]; ok /* this will always be true unless client has disconnected very rapidly */ {
 		idx := len(subrelay.listeners)
 		rl.clients[ws] = append(specs, listenerSpec{
