@@ -13,6 +13,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/redis/go-redis/v9"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/fault"
 )
 
 // publishDropped counts events this pod failed to hand to other pods because
@@ -151,7 +153,7 @@ func (ps *PubSub) subscribe() {
 				log.Println("Pub/sub channel closed")
 				return
 			}
-			ps.handleMessage(msg)
+			fault.Contain(fault.PubSub, func() { ps.handleMessage(msg) })
 		}
 	}
 }
@@ -193,7 +195,7 @@ func (ps *PubSub) publishLoop() {
 			if !ok {
 				return
 			}
-			ps.doPublish(event)
+			fault.Contain(fault.PubSub, func() { ps.doPublish(event) })
 		}
 	}
 }

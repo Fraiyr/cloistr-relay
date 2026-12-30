@@ -20,7 +20,9 @@ the EOSE or the count, so the change has to be in here.
   CLOSED. A COUNT uses HyperLogLog only if the relay has a `CountEventsHLL`;
   upstream answers 0 without one.
 - `adding.go`: a `d` tag without a value counts as empty.
-- `fault.go`: a fault while serving a connection closes that connection.
+- `fault.go`: a fault while serving a connection closes that connection and
+  calls the `OnFault` hook.
+- `listener.go`: listeners are read under the lock that guards them.
 - `negentropy.go`: a failed NIP-77 read is an error, not an empty set.
 
 The exact copy is its own commit, de43d1b9, so

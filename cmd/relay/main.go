@@ -30,6 +30,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/dbcall"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/eventbudget"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/eventcache"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/fault"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/expiry"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/giftwrap"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/groups"
@@ -300,6 +301,7 @@ func main() {
 
 	// Create the relay (with optional event cache and write-ahead log)
 	r := relay.NewRelayWithOptions(cfg, db, searchPtr, evtCache, wal)
+	r.OnFault = func() { fault.Count(fault.Connection) }
 
 	// Tombstone wiring lives here rather than inside NewRelayWithOptions because
 	// this is where the raw *sql.DB is in scope; the relay constructor only takes

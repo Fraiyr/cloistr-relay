@@ -48,6 +48,7 @@ func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGr
 		}
 
 		go func(ch chan *nostr.Event) {
+			defer eose.Done()
 			defer rl.closeOnFault(ws)
 			for event := range ch {
 				for _, ovw := range rl.OverwriteResponseEvent {
@@ -55,7 +56,6 @@ func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGr
 				}
 				ws.WriteJSON(nostr.EventEnvelope{SubscriptionID: &id, Event: *event})
 			}
-			eose.Done()
 		}(ch)
 	}
 
