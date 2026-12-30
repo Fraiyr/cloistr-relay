@@ -36,6 +36,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/commitgate"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/fault"
 )
 
 var exceededTotal = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -201,11 +202,12 @@ func run[T any](ctx context.Context, deadline time.Time, fn func(context.Context
 	if ctx.Err() != nil {
 		return result, false
 	}
-	ch := make(chan T, 1)
-	go func() { ch <- fn(ctx) }()
+	var out T
+	done := fault.Go(func() { out = fn(ctx) })
 	select {
-	case result = <-ch:
-		return result, true
+	case f := <-done:
+		fault.Raise(f)
+		return out, true
 	case <-ctx.Done():
 		return result, false
 	}
@@ -245,13 +247,13 @@ func (b *Budget) wrapStore(h func(context.Context, *nostr.Event) error) func(con
 				// still land; refusing this store outright could leave the
 				// address with no version at all. Store it anyway, detached
 				// from the client, which is still told to retry.
-				go func() {
+				fault.Go(func() {
 					ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), detachedTimeout)
 					defer cancel()
 					if err := h(ctx, evt); err != nil {
 						log.Printf("event budget: detached store of %s after abandoned replace failed: %v", evt.ID, err)
 					}
-				}()
+				})
 			}
 			return errors.New(storeMsg)
 		}
@@ -299,16 +301,17 @@ func (b *Budget) wrapReplace(h func(context.Context, *nostr.Event) error) func(c
 			return errors.New(storeMsg)
 		}
 		gate := commitgate.New()
-		done := make(chan error, 1)
-		go func() {
+		var err error
+		done := fault.Go(func() {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), detachedTimeout)
 			defer cancel()
-			done <- h(commitgate.With(ctx, gate), evt)
-		}()
+			err = h(commitgate.With(ctx, gate), evt)
+		})
 		timer := time.NewTimer(time.Until(deadline))
 		defer timer.Stop()
 		select {
-		case err := <-done:
+		case f := <-done:
+			fault.Raise(f)
 			return err
 		case <-timer.C:
 			if gate.Abandon() {
@@ -334,17 +337,15 @@ func (b *Budget) wrapReplace(h func(context.Context, *nostr.Event) error) func(c
 func (b *Budget) afterSave(hooks []func(context.Context, *nostr.Event)) func(context.Context, *nostr.Event) {
 	return func(ctx context.Context, evt *nostr.Event) {
 		deadline := b.eventDeadline(evt)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
+		done := fault.Go(func() {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), detachedTimeout)
 			defer cancel()
 			for _, h := range hooks {
 				h(ctx, evt)
 			}
-		}()
+		})
 		select {
-		case <-done:
+		case <-done: // a fault is logged; the event is stored, so the answer stays OK
 		case <-time.After(time.Until(deadline)):
 			exceeded("after_save", evt)
 		}
