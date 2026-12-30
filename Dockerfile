@@ -8,6 +8,7 @@ WORKDIR /build
 
 # Copy all source files
 COPY go.mod ./
+COPY third_party/ third_party/
 COPY cmd/ cmd/
 COPY internal/ internal/
 COPY web/ web/
@@ -32,6 +33,7 @@ WORKDIR /build
 
 # Copy source files (tests/ excluded via .dockerignore - run externally)
 COPY go.mod ./
+COPY third_party/ third_party/
 COPY cmd/ cmd/
 COPY internal/ internal/
 COPY web/ web/
