@@ -116,7 +116,7 @@ func TestRejectExternalMetadata_EmptyRelayPubkey(t *testing.T) {
 func TestRejectExternalMetadata_OwnerAllowed(t *testing.T) {
 	reject := RejectExternalMetadata("relay-pubkey-hex", nil)
 
-	ownerPubkey := "abcdef0123456789" + "0000111122223333"
+	ownerPubkey := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
 	event := &nostr.Event{
 		Kind:   39000,
 		PubKey: ownerPubkey,
@@ -131,7 +131,7 @@ func TestRejectExternalMetadata_OwnerAllowed(t *testing.T) {
 func TestRejectExternalMetadata_NonOwnerBlocked(t *testing.T) {
 	reject := RejectExternalMetadata("relay-pubkey-hex", nil)
 
-	attackerPubkey := "ffff000000000000" + "aaaaaaaaaaaaaaaa"
+	attackerPubkey := "ffff000000000000" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	event := &nostr.Event{
 		Kind:   39000,
 		PubKey: attackerPubkey,
@@ -188,8 +188,8 @@ func TestRejectExternalMetadata_NoDtagRejected(t *testing.T) {
 func TestRejectExternalMetadata_AllMetadataKindsOwnerChecked(t *testing.T) {
 	reject := RejectExternalMetadata("relay-pubkey-hex", nil)
 
-	ownerPubkey := "1234567890abcdef" + "fedcba0987654321"
-	attackerPubkey := "eeeeeeeeeeeeeeee" + "dddddddddddddddd"
+	ownerPubkey := "1234567890abcdef" + "fedcba0987654321fedcba0987654321fedcba0987654321"
+	attackerPubkey := "eeeeeeeeeeeeeeee" + "dddddddddddddddddddddddddddddddddddddddddddddddd"
 	dtag := "chat-room-1234567890abcdef-deadbeef"
 
 	metadataKinds := []int{39000, 39001, 39002, 39003, 39009}
@@ -252,8 +252,8 @@ func TestOwnerPattern_Matches(t *testing.T) {
 // 39001 grants add-user.
 func TestRejectExternalMetadata_DelegatedAdminMemberWrite(t *testing.T) {
 	store := newMockStore()
-	ownerPubkey := "abcdef0123456789" + "0000111122223333"
-	adminPubkey := "dddd000000000000" + "aaaa111122223333"
+	ownerPubkey := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	adminPubkey := "dddd000000000000" + "aaaa111122223333aaaa111122223333aaaa111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	// Owner's 39000 (establishes ownership).
@@ -281,8 +281,8 @@ func TestRejectExternalMetadata_DelegatedAdminMemberWrite(t *testing.T) {
 // REQUIRED TEST 2: Transferred owner's 39001 is ACCEPTED.
 func TestRejectExternalMetadata_TransferredOwnerAccepted(t *testing.T) {
 	store := newMockStore()
-	originalOwner := "abcdef0123456789" + "0000111122223333"
-	successor := "bbbb000000000000" + "cccc111122223333"
+	originalOwner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	successor := "bbbb000000000000" + "cccc111122223333cccc111122223333cccc111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	// Original owner's 39000 with transfer-to tag.
@@ -307,8 +307,8 @@ func TestRejectExternalMetadata_TransferredOwnerAccepted(t *testing.T) {
 // REQUIRED TEST 3: Original owner's 39001 is REFUSED after transferring away.
 func TestRejectExternalMetadata_OriginalOwnerRefusedAfterTransfer(t *testing.T) {
 	store := newMockStore()
-	originalOwner := "abcdef0123456789" + "0000111122223333"
-	successor := "bbbb000000000000" + "cccc111122223333"
+	originalOwner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	successor := "bbbb000000000000" + "cccc111122223333cccc111122223333cccc111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	// Original owner's 39000 with transfer-to tag.
@@ -333,8 +333,8 @@ func TestRejectExternalMetadata_OriginalOwnerRefusedAfterTransfer(t *testing.T) 
 // REQUIRED TEST 4: A pubkey with no grant publishing 39002 is REFUSED.
 func TestRejectExternalMetadata_UnauthorizedMemberWriteRefused(t *testing.T) {
 	store := newMockStore()
-	ownerPubkey := "abcdef0123456789" + "0000111122223333"
-	randomPubkey := "eeee000000000000" + "ffff111122223333"
+	ownerPubkey := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	randomPubkey := "eeee000000000000" + "ffff111122223333ffff111122223333ffff111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	// Owner's 39000 (establishes ownership).
@@ -342,7 +342,7 @@ func TestRejectExternalMetadata_UnauthorizedMemberWriteRefused(t *testing.T) {
 
 	// Owner's 39001 with NO grant for randomPubkey.
 	store.addEvent(metadataEvent(39001, ownerPubkey, dtag, 1001,
-		nostr.Tag{"p", "someotherpubkey1" + "2222333344445555", "admin", "add-user"},
+		nostr.Tag{"p", "someotherpubkey1" + "222233334444555522223333444455552222333344445555", "admin", "add-user"},
 	))
 
 	reject := RejectExternalMetadata("relay-pubkey", store)
@@ -365,9 +365,9 @@ func TestRejectExternalMetadata_UnauthorizedMemberWriteRefused(t *testing.T) {
 
 func TestRejectExternalMetadata_MultiHopTransfer(t *testing.T) {
 	store := newMockStore()
-	owner1 := "abcdef0123456789" + "0000111122223333"
-	owner2 := "bbbb000000000000" + "cccc111122223333"
-	owner3 := "dddd000000000000" + "eeee111122223333"
+	owner1 := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	owner2 := "bbbb000000000000" + "cccc111122223333cccc111122223333cccc111122223333"
+	owner3 := "dddd000000000000" + "eeee111122223333eeee111122223333eeee111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	// owner1 -> owner2
@@ -398,40 +398,40 @@ func TestRejectExternalMetadata_MultiHopTransfer(t *testing.T) {
 	}
 }
 
-func TestRejectExternalMetadata_TransferCycleDetection(t *testing.T) {
-	store := newMockStore()
-	ownerA := "abcdef0123456789" + "0000111122223333"
-	ownerB := "bbbb000000000000" + "cccc111122223333"
+// A hands the group to B, who hands it back: A writes again and B no longer
+// does. The admin A named before is not one again until A names them again.
+func TestRejectExternalMetadata_HandedBack(t *testing.T) {
+	ownerA := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	ownerB := "bbbb000000000000" + "cccc111122223333cccc111122223333cccc111122223333"
+	admin := "dddd000000000000" + "aaaa111122223333aaaa111122223333aaaa111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
+	names := nostr.Tag{"p", admin, "add-user"}
 
-	// A -> B
-	store.addEvent(metadataEvent(39000, ownerA, dtag, 1000,
-		nostr.Tag{"transfer-to", ownerB},
-	))
-	// B -> A (cycle)
-	store.addEvent(metadataEvent(39000, ownerB, dtag, 2000,
-		nostr.Tag{"transfer-to", ownerA},
-	))
-
+	store := newMockStore()
+	store.addEvent(metadataEvent(39001, ownerA, dtag, 900, names))
+	store.addEvent(metadataEvent(39000, ownerA, dtag, 1000, nostr.Tag{"transfer-to", ownerB}))
+	store.addEvent(metadataEvent(39000, ownerB, dtag, 2000, nostr.Tag{"transfer-to", ownerA}))
 	reject := RejectExternalMetadata("relay-pubkey", store)
-
-	// The chain A->B->A stops at B (cycle detected). B is the current owner.
-	eventB := &nostr.Event{Kind: 39000, PubKey: ownerB, Tags: nostr.Tags{nostr.Tag{"d", dtag}}}
-	blocked, msg := reject(context.Background(), eventB)
-	if blocked {
-		t.Errorf("ownerB should be current owner (cycle stops here), got blocked: %s", msg)
+	check := func(kind int, pubkey string, want bool) {
+		t.Helper()
+		blocked, msg := reject(context.Background(), &nostr.Event{Kind: kind, PubKey: pubkey, Tags: nostr.Tags{{"d", dtag}}})
+		if blocked == want {
+			t.Errorf("kind %d by %.4s: blocked=%v (%s)", kind, pubkey, blocked, msg)
+		}
 	}
-
-	eventA := &nostr.Event{Kind: 39000, PubKey: ownerA, Tags: nostr.Tags{nostr.Tag{"d", dtag}}}
-	blocked, _ = reject(context.Background(), eventA)
-	if !blocked {
-		t.Error("ownerA should be refused (transferred to B, cycle does not restore)")
+	for _, kind := range []int{39000, 39001, 39002} {
+		check(kind, ownerA, true)
+		check(kind, ownerB, false)
 	}
+	check(39002, admin, false)
+
+	store.addEvent(metadataEvent(39001, ownerA, dtag, 2100, names))
+	check(39002, admin, true)
 }
 
 func TestRejectExternalMetadata_OwnerCanPublishMemberList(t *testing.T) {
 	store := newMockStore()
-	ownerPubkey := "abcdef0123456789" + "0000111122223333"
+	ownerPubkey := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	store.addEvent(metadataEvent(39000, ownerPubkey, dtag, 1000))
@@ -453,8 +453,8 @@ func TestRejectExternalMetadata_OwnerCanPublishMemberList(t *testing.T) {
 // Store-backed legacy d-tag tests: ownership is resolved from earliest 39000.
 func TestRejectExternalMetadata_LegacyOwnerProtectedWithStore(t *testing.T) {
 	store := newMockStore()
-	owner := "abcdef0123456789" + "0000111122223333"
-	attacker := "ffff000000000000" + "1111222233334444"
+	owner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	attacker := "ffff000000000000" + "111122223333444411112222333344441111222233334444"
 	dtag := "test-project-t9mn5b1"
 
 	// Owner published a 39000 for this legacy group.
@@ -493,7 +493,7 @@ func TestRejectExternalMetadata_LegacyNoEventsInStoreRejected(t *testing.T) {
 func TestRejectExternalMetadata_GenesisOwnerNoStoredEvents(t *testing.T) {
 	store := newMockStore() // empty store
 
-	ownerPubkey := "abcdef0123456789" + "0000111122223333"
+	ownerPubkey := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
 	dtag := "my-space-abcdef0123456789-a1b2c3d4"
 
 	reject := RejectExternalMetadata("relay-pubkey", store)
@@ -512,7 +512,7 @@ func TestRejectExternalMetadata_GenesisOwnerNoStoredEvents(t *testing.T) {
 	// Non-owner should still be blocked.
 	event2 := &nostr.Event{
 		Kind:   39000,
-		PubKey: "ffff000000000000" + "1111222233334444",
+		PubKey: "ffff000000000000" + "111122223333444411112222333344441111222233334444",
 		Tags:   nostr.Tags{nostr.Tag{"d", dtag}},
 	}
 	blocked, _ = reject(context.Background(), event2)
