@@ -18,8 +18,9 @@ import (
 // the connection breaks off between rows. The library's own loop just stops
 // there, and a part of the events then looks like all of them.
 type Reader struct {
-	db  *sqlx.DB
-	sql *postgresql.PostgresBackend
+	db      *sqlx.DB
+	sql     *postgresql.PostgresBackend
+	backend *postgresql.PostgresBackend
 }
 
 // NewReader returns a Reader on db's pool, with db's limits.
@@ -27,7 +28,7 @@ func NewReader(db *postgresql.PostgresBackend) *Reader {
 	// The library does not export the SQL it builds for a filter, so a backend
 	// whose driver only writes down what it is asked to run supplies it. That
 	// keeps one definition of what a filter means.
-	return &Reader{db: db.DB, sql: &postgresql.PostgresBackend{
+	return &Reader{db: db.DB, backend: db, sql: &postgresql.PostgresBackend{
 		DB:                sqlx.NewDb(sql.OpenDB(recorder{}), "postgres"),
 		QueryLimit:        db.QueryLimit,
 		QueryIDsLimit:     db.QueryIDsLimit,
@@ -40,6 +41,11 @@ func NewReader(db *postgresql.PostgresBackend) *Reader {
 // QueryEvents streams the stored events matching filter, newest first.
 func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *nostr.Event, error) {
 	query, args, err := r.build(ctx, filter)
+	if errors.Is(err, postgresql.EmptyTagSet) { // one of no values: nothing matches
+		ch := make(chan *nostr.Event)
+		close(ch)
+		return ch, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -70,6 +76,15 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 		}
 	}()
 	return ch, nil
+}
+
+// CountEvents counts the stored events matching filter.
+func (r *Reader) CountEvents(ctx context.Context, filter nostr.Filter) (int64, error) {
+	n, err := r.backend.CountEvents(ctx, filter)
+	if errors.Is(err, postgresql.EmptyTagSet) {
+		return 0, nil
+	}
+	return n, err
 }
 
 func (r *Reader) build(ctx context.Context, filter nostr.Filter) (string, []any, error) {

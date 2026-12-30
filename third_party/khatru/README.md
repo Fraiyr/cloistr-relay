@@ -25,6 +25,10 @@ the EOSE or the count, so the change has to be in here.
 - `websocket.go`: every write has a deadline, `WriteWait`, now 5 s; upstream
   never uses it. A failed write closes the connection.
 - `listener.go`: listeners are read under the lock that guards them.
+- `handlers.go`, `listener.go`, `websocket.go`: a cancelled REQ says nothing
+  more. Upstream still sends its EOSE, and a client that has reused the name
+  takes it for the new REQ's. REQ and CLOSE now take effect in the order they
+  were sent, and a REQ replaces an open one of the same name (NIP-01).
 - `negentropy.go`: a failed NIP-77 read is an error, not an empty set.
 
 The exact copy is its own commit, de43d1b9, so

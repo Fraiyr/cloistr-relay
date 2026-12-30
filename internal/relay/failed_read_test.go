@@ -186,3 +186,80 @@ func TestNulInAFilterIsInvalid(t *testing.T) {
 		t.Error("the store was asked")
 	}
 }
+
+// connect opens a connection to a relay whose reads of kind 1 last until they
+// are cancelled and then wait for release; all other reads end at once.
+func connect(t *testing.T, release chan struct{}) (send func(string), read func(time.Duration) string) {
+	t.Helper()
+	r := khatru.NewRelay()
+	answerFailedReads(r)
+	r.QueryEvents = append(r.QueryEvents, func(ctx context.Context, f nostr.Filter) (chan *nostr.Event, error) {
+		ch := make(chan *nostr.Event)
+		go func() {
+			defer close(ch)
+			if f.Kinds[0] == 1 {
+				<-ctx.Done()
+				<-release
+			}
+		}()
+		return ch, nil
+	})
+	srv := httptest.NewServer(r)
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(); srv.Close() })
+	send = func(message string) {
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(message)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read = func(wait time.Duration) string {
+		_ = conn.SetReadDeadline(time.Now().Add(wait))
+		_, data, _ := conn.ReadMessage()
+		return strings.TrimSpace(string(data))
+	}
+	return send, read
+}
+
+// A client may reuse a subscription's name, with or without a CLOSE between.
+// The end of the read it gave up must not arrive under that name: it would look
+// like the end of the new one, with nothing found.
+func TestCancelledReadSaysNothing(t *testing.T) {
+	for _, between := range []string{`["CLOSE","s"]`, ""} {
+		release := make(chan struct{})
+		send, read := connect(t, release)
+		send(`["REQ","s",{"kinds":[1]}]`)
+		if between != "" {
+			send(between)
+		}
+		send(`["REQ","s",{"kinds":[2]}]`)
+		if got := read(5 * time.Second); got != `["EOSE","s"]` {
+			t.Fatalf("new read: got %q", got)
+		}
+		close(release)
+		if got := read(200 * time.Millisecond); got != "" {
+			t.Errorf("between %q: the cancelled read answered %s", between, got)
+		}
+	}
+}
+
+// Messages are handled side by side, but a CLOSE must not overtake the REQ
+// before it or hit the one after it: that REQ would never be answered.
+func TestEveryNewReadIsAnswered(t *testing.T) {
+	release := make(chan struct{})
+	close(release)
+	send, read := connect(t, release)
+	for i := range 500 {
+		send(`["REQ","s",{"kinds":[1]}]`)
+		send(`["CLOSE","s"]`)
+		send(`["REQ","s",{"kinds":[2]}]`)
+		if got := read(5 * time.Second); got != `["EOSE","s"]` {
+			t.Fatalf("round %d: got %q", i, got)
+		}
+	}
+	if got := read(200 * time.Millisecond); got != "" {
+		t.Errorf("one answer too many: %s", got)
+	}
+}

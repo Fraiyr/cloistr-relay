@@ -84,6 +84,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 		Request:            r,
 		Challenge:          hex.EncodeToString(challenge),
 		negentropySessions: xsync.NewMapOf[string, *NegentropySession](),
+		reads:              make(map[string]context.CancelCauseFunc),
 	}
 	ws.Context, ws.cancel = context.WithCancel(context.Background())
 
@@ -155,6 +156,18 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 
 			// parse messages sequentially otherwise sonic breaks
 			envelope, err := smp.ParseMessage(message)
+
+			// Cloistr: what follows runs beside the messages before and after it, so
+			// opening and closing a REQ happens here, in the order they were sent.
+			var reqCtx context.Context
+			var cancelReqCtx context.CancelCauseFunc
+			switch env := envelope.(type) {
+			case *nostr.ReqEnvelope:
+				reqCtx, cancelReqCtx = rl.startRead(ctx, ws, env.SubscriptionID)
+			case *nostr.CloseEnvelope:
+				rl.endRead(ws, string(*env))
+				continue
+			}
 
 			// then delegate to the goroutine
 			go func(message string) {
@@ -306,9 +319,6 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 					eose := sync.WaitGroup{}
 					eose.Add(len(env.Filters))
 
-					// a context just for the "stored events" request handler
-					reqCtx, cancelReqCtx := context.WithCancelCause(watchRead(ctx))
-
 					// expose subscription id in the context
 					reqCtx = context.WithValue(reqCtx, subscriptionIdKey, env.SubscriptionID)
 
@@ -329,7 +339,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 							cancelReqCtx(errors.New("filter rejected"))
 							return
 						} else {
-							rl.addListener(ws, env.SubscriptionID, srl, filter, cancelReqCtx)
+							rl.addListenerIfOpen(reqCtx, ws, env.SubscriptionID, srl, filter, cancelReqCtx)
 						}
 					}
 
@@ -339,9 +349,6 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 						eose.Wait()
 						rl.finishRequest(reqCtx, ws, env.SubscriptionID)
 					}()
-				case *nostr.CloseEnvelope:
-					id := string(*env)
-					rl.removeListenerId(ws, id)
 				case *nostr.AuthEnvelope:
 					wsBaseUrl := strings.Replace(rl.getBaseURL(r), "http", "ws", 1)
 					if pubkey, ok := nip42.ValidateAuthEvent(&env.Event, ws.Challenge, wsBaseUrl); ok {
