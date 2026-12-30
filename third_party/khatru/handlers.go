@@ -83,6 +83,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 		answers:            make(chan outgoing, maxAnswersWaiting),
 		live:               make(chan outgoing, maxLiveWaiting),
 		writeWait:          rl.WriteWait,
+		onDropped:          rl.OnClientDropped,
 		Request:            r,
 		Challenge:          hex.EncodeToString(challenge),
 		negentropySessions: xsync.NewMapOf[string, *NegentropySession](),

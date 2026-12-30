@@ -62,8 +62,9 @@ type Relay struct {
 	OverwriteDeletionOutcome  []func(ctx context.Context, target *nostr.Event, deletion *nostr.Event) (acceptDeletion bool, msg string)
 	StoreEvent                []func(ctx context.Context, event *nostr.Event) error
 	ReplaceEvent              []func(ctx context.Context, event *nostr.Event) error
-	OnFault                   func() // Cloistr: see fault.go
-	OnReadRefused             func() // Cloistr: a REQ went over MaxReads or MaxFilters
+	OnFault                   func()           // Cloistr: see fault.go
+	OnReadRefused             func()           // Cloistr: a REQ went over MaxReads or MaxFilters
+	OnClientDropped           func(why string) // Cloistr: see outgoing.go
 	DeleteEvent               []func(ctx context.Context, event *nostr.Event) error
 	OnEventSaved              []func(ctx context.Context, event *nostr.Event)
 	OnEphemeralEvent          []func(ctx context.Context, event *nostr.Event)

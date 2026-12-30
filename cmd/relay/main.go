@@ -303,6 +303,7 @@ func main() {
 	r := relay.NewRelayWithOptions(cfg, db, searchPtr, evtCache, wal)
 	r.OnFault = func() { fault.Count(fault.Connection) }
 	r.OnReadRefused = metrics.RecordReadRefused
+	r.OnClientDropped = metrics.RecordClientDropped
 
 	// Tombstone wiring lives here rather than inside NewRelayWithOptions because
 	// this is where the raw *sql.DB is in scope; the relay constructor only takes
