@@ -39,7 +39,7 @@ func NewRelay() *Relay {
 
 		serveMux: &http.ServeMux{},
 
-		WriteWait:      10 * time.Second,
+		WriteWait:      5 * time.Second,
 		PongWait:       60 * time.Second,
 		PingPeriod:     30 * time.Second,
 		MaxMessageSize: 512000,

@@ -4,14 +4,16 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/fasthttp/websocket"
 	"github.com/puzpuzpuz/xsync/v3"
 )
 
 type WebSocket struct {
-	conn  *websocket.Conn
-	mutex sync.Mutex
+	conn      *websocket.Conn
+	mutex     sync.Mutex
+	writeWait time.Duration // Cloistr: the relay's WriteWait
 
 	// original request
 	Request *http.Request
@@ -32,13 +34,25 @@ type WebSocket struct {
 }
 
 func (ws *WebSocket) WriteJSON(any any) error {
-	ws.mutex.Lock()
-	defer ws.mutex.Unlock()
-	return ws.conn.WriteJSON(any)
+	return ws.write(func() error { return ws.conn.WriteJSON(any) })
 }
 
 func (ws *WebSocket) WriteMessage(t int, b []byte) error {
+	return ws.write(func() error { return ws.conn.WriteMessage(t, b) })
+}
+
+// write gives send a deadline. Cloistr: upstream has none. A write that fails
+// closes the connection: part of a message may be out, so nothing can follow it.
+func (ws *WebSocket) write(send func() error) error {
 	ws.mutex.Lock()
 	defer ws.mutex.Unlock()
-	return ws.conn.WriteMessage(t, b)
+	err := ws.conn.SetWriteDeadline(time.Now().Add(ws.writeWait))
+	if err == nil {
+		err = send()
+	}
+	if err != nil {
+		ws.cancel()
+		_ = ws.conn.Close()
+	}
+	return err
 }
