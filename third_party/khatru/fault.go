@@ -9,6 +9,9 @@ import "runtime/debug"
 func (rl *Relay) closeOnFault(ws *WebSocket) {
 	if fault := recover(); fault != nil {
 		rl.Log.Printf("fault while serving a connection, closing it: %v\n%s", fault, debug.Stack())
+		if rl.OnFault != nil {
+			rl.OnFault()
+		}
 		ws.cancel()
 		_ = ws.conn.Close()
 	}

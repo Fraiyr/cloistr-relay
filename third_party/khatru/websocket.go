@@ -33,14 +33,12 @@ type WebSocket struct {
 
 func (ws *WebSocket) WriteJSON(any any) error {
 	ws.mutex.Lock()
-	err := ws.conn.WriteJSON(any)
-	ws.mutex.Unlock()
-	return err
+	defer ws.mutex.Unlock()
+	return ws.conn.WriteJSON(any)
 }
 
 func (ws *WebSocket) WriteMessage(t int, b []byte) error {
 	ws.mutex.Lock()
-	err := ws.conn.WriteMessage(t, b)
-	ws.mutex.Unlock()
-	return err
+	defer ws.mutex.Unlock()
+	return ws.conn.WriteMessage(t, b)
 }
