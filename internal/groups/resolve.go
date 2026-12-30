@@ -144,6 +144,26 @@ func walkTransferChain(events []*nostr.Event, creator string) (owner string, sin
 	return owner, since
 }
 
+// IsHandOver says whether evt hands a group to somebody else. Whoever deletes
+// the one they signed would be the owner again, so it is kept.
+func IsHandOver(evt *nostr.Event) bool {
+	successor := getTagValue(evt, "transfer-to")
+	return evt.Kind == KindGroupMetadata && successor != evt.PubKey && hexPubkey.MatchString(successor)
+}
+
+// KeepHandOver is khatru's OverwriteDeletionOutcome, for a relay without
+// storage.WireDeletion. The hook takes the place of khatru's own check that the
+// author asks, so it has to make that too.
+func KeepHandOver(_ context.Context, target, deletion *nostr.Event) (accept bool, msg string) {
+	if target.PubKey != deletion.PubKey {
+		return false, "you are not the author of this event"
+	}
+	if IsHandOver(target) {
+		return false, "a group that was handed over stays so"
+	}
+	return true, ""
+}
+
 // earliestEvent returns the event with the lowest created_at timestamp.
 // On ties, the lowest event ID wins (deterministic).
 func earliestEvent(events []*nostr.Event) *nostr.Event {

@@ -747,6 +747,7 @@ func main() {
 			groupsRelayPubkey, _ = nostr.GetPublicKey(cfg.GroupsSecretKey)
 		}
 		r.RejectEvent = append(r.RejectEvent, groups.RejectExternalMetadata(groupsRelayPubkey, db))
+		r.OverwriteDeletionOutcome = append(r.OverwriteDeletionOutcome, groups.KeepHandOver)
 	}
 
 	// Initialize NIP-29 relay-based groups using relay29 (if enabled)

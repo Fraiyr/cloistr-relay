@@ -536,3 +536,18 @@ func TestIsAuthorizedMetadataWriter_SpaceTagFormats(t *testing.T) {
 		}
 	}
 }
+
+func TestKeepHandOver(t *testing.T) {
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	handOver := metadataEvt(39000, a, "g", 1000, nostr.Tag{"transfer-to", b})
+	details := metadataEvt(39000, a, "g", 1000, nostr.Tag{"name", "x"})
+	for _, tc := range []struct {
+		target *nostr.Event
+		by     string
+		want   bool
+	}{{handOver, a, false}, {details, a, true}, {details, b, false}} {
+		if got, msg := KeepHandOver(context.Background(), tc.target, &nostr.Event{Kind: 5, PubKey: tc.by}); got != tc.want {
+			t.Errorf("%v by %.4s: %v (%s)", tc.target.Tags, tc.by, got, msg)
+		}
+	}
+}

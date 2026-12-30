@@ -193,3 +193,49 @@ func TestDeletionNamesAreLimited(t *testing.T) {
 		t.Errorf("OK=%v %q", ok, reason)
 	}
 }
+
+// The OK says what a deletion did not delete, and says nothing if it did all.
+func TestDeletionSaysWhatItPassedOver(t *testing.T) {
+	w := newWritePath(t, time.Minute)
+	bob := w.someoneElse()
+	theirs := bob.event(1, 1000, nil)
+	bob.mustPublish(theirs)
+	page := w.event(30078, 1000, dTag("page"))
+	w.mustPublish(page)
+	byBoth := nostr.Tags{{"e", page.ID}, {"a", "30078:" + page.PubKey + ":page"}}
+	if ok, text := w.publish(w.event(5, 2000, byBoth)); !ok || text != "" {
+		t.Errorf("all deleted: OK=%v %q", ok, text)
+	}
+	note := w.event(1, 1000, nil)
+	w.mustPublish(note)
+	del := w.event(5, 2001, nostr.Tags{{"e", note.ID}, {"e", note.ID}, {"e", theirs.ID}, {"a", "30078:" + page.PubKey + ":gone"}})
+	if ok, text := w.publish(del); !ok || text != "1 of 3 deleted, 2 not found or not yours" {
+		t.Errorf("OK=%v %q", ok, text)
+	}
+	// Sent again, nothing is left to delete, but that is no failure.
+	if ok, text := w.publish(del); !ok || strings.Contains(text, "deleted") {
+		t.Errorf("repeated: OK=%v %q", ok, text)
+	}
+}
+
+// Whoever handed a group over cannot take it back by deleting the hand-over,
+// by its id or its address.
+func TestAHandOverIsNotDeleted(t *testing.T) {
+	w := newWritePath(t, 0)
+	handOver := w.event(39000, 1000, nostr.Tags{{"d", "g"}, {"transfer-to", strings.Repeat("b", 64)}})
+	w.mustPublish(handOver)
+	own := w.event(39000, 1000, nostr.Tags{{"d", "own"}, {"name", "x"}})
+	w.mustPublish(own)
+	at := int64(2000)
+	for _, tag := range []nostr.Tag{{"e", handOver.ID}, {"a", "39000:" + handOver.PubKey + ":g"}} {
+		at++
+		ok, text := w.publish(w.event(5, at, nostr.Tags{tag}))
+		if !ok || text != "0 of 1 deleted, 1 kept: a group that was handed over stays so" {
+			t.Errorf("%s: OK=%v %q", tag[0], ok, text)
+		}
+	}
+	w.mustPublish(w.event(5, 3000, nostr.Tags{{"a", "39000:" + own.PubKey + ":own"}}))
+	if got := w.stored(39000); len(got) != 1 || got[0] != handOver.ID {
+		t.Errorf("stored %v, want only the hand-over", got)
+	}
+}

@@ -250,6 +250,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 						srl = rl.getSubRelayFromEvent(&env.Event)
 					}
 
+					ctx, note := withNote(ctx)
 					var ok bool
 					var writeErr error
 					var skipBroadcast bool
@@ -272,6 +273,9 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 					var reason string
 					if writeErr == nil {
 						ok = true
+						if text := note.Load(); text != nil {
+							reason = *text
+						}
 						for _, ovw := range srl.OverwriteResponseEvent {
 							ovw(ctx, &env.Event)
 						}

@@ -18,6 +18,7 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/commitgate"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/groups"
 )
 
 // maxDeletionNames is the most events one deletion may name. Our apps name far
@@ -52,10 +53,45 @@ func WireDeletion(r *khatru.Relay, db *sql.DB, after ...func(context.Context, *n
 // named is what a deletion asks for, as far as it is the author's to ask.
 type named struct {
 	ids       []string
-	addresses map[address]bool
 	kinds     []int32  // of addresses whose d tag is not empty
 	dValues   []string // "d:<value>" of those
 	bareKinds []int32  // of addresses without a d value
+
+	all map[string]bool // every name, also those passed over
+}
+
+func idName(id string) string { return "e " + id }
+
+func (a address) name() string { return fmt.Sprintf("a %d:%s", a.kind, a.d) }
+
+// target is an event that a name asks to delete.
+type target struct {
+	id   string
+	name string
+	keep bool // a hand-over: see groups.IsHandOver
+}
+
+// outcome tells the author what became of the names, or "" if all are deleted.
+func outcome(all map[string]bool, targets []target) string {
+	deleted, kept := map[string]bool{}, map[string]bool{}
+	for _, t := range targets {
+		if t.keep {
+			kept[t.name] = true
+		} else {
+			deleted[t.name] = true
+		}
+	}
+	if len(deleted) == len(all) {
+		return ""
+	}
+	text := fmt.Sprintf("%d of %d deleted", len(deleted), len(all))
+	if missing := len(all) - len(deleted) - len(kept); missing > 0 {
+		text += fmt.Sprintf(", %d not found or not yours", missing)
+	}
+	if len(kept) > 0 {
+		text += fmt.Sprintf(", %d kept: a group that was handed over stays so", len(kept))
+	}
+	return text
 }
 
 type address struct {
@@ -65,7 +101,7 @@ type address struct {
 
 // readNames passes over names that cannot be the author's events.
 func readNames(evt *nostr.Event) (named, error) {
-	n := named{addresses: map[address]bool{}}
+	n := named{all: map[string]bool{}}
 	total := 0
 	for _, tag := range evt.Tags {
 		if len(tag) < 2 || (tag[0] != "e" && tag[0] != "a") {
@@ -75,6 +111,7 @@ func readNames(evt *nostr.Event) (named, error) {
 			return n, errTooManyNames
 		}
 		if tag[0] == "e" {
+			n.all[idName(tag[1])] = true
 			if nostr.IsValid32ByteHex(tag[1]) {
 				n.ids = append(n.ids, tag[1])
 			}
@@ -82,18 +119,22 @@ func readNames(evt *nostr.Event) (named, error) {
 		}
 		parts := strings.SplitN(tag[1], ":", 3)
 		if len(parts) != 3 || parts[1] != evt.PubKey {
+			n.all["a "+tag[1]] = true
 			continue
 		}
 		kind, err := strconv.Atoi(parts[0])
 		if err != nil || strings.ContainsRune(parts[2], 0) || !utf8.ValidString(parts[2]) {
+			n.all["a "+tag[1]] = true
 			continue
 		}
+		if nostr.IsReplaceableKind(kind) {
+			parts[2] = ""
+		}
+		n.all[address{kind, parts[2]}.name()] = true
 		switch {
 		case nostr.IsReplaceableKind(kind):
-			n.addresses[address{kind, ""}] = true
 			n.bareKinds = append(n.bareKinds, int32(kind))
 		case nostr.IsAddressableKind(kind):
-			n.addresses[address{kind, parts[2]}] = true
 			if parts[2] == "" {
 				n.bareKinds = append(n.bareKinds, int32(kind))
 			} else {
@@ -109,7 +150,8 @@ func readNames(evt *nostr.Event) (named, error) {
 // in one transaction. It honours a commitgate on ctx, as ReplaceEvent does.
 //
 // Only the author's own events go. Others, unknown ones and other deletions are
-// passed over (NIP-09), and so are versions of an address newer than evt. An
+// passed over (NIP-09), and so are versions of an address newer than evt and
+// hand-overs of a group. The OK says how many names were passed over. An
 // unknown event cannot arrive later: khatru looks for a stored deletion by its
 // author.
 //
@@ -139,10 +181,16 @@ func StoreDeletion(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 	if gate.Abandoned() {
 		return ErrReplaceAbandoned
 	}
-	if len(targets) > 0 {
+	var ids []string
+	for _, t := range targets {
+		if !t.keep {
+			ids = append(ids, t.id)
+		}
+	}
+	if len(ids) > 0 {
 		// In one order, so that two deletions naming the same events wait for
 		// each other instead of deadlocking.
-		if _, err := tx.ExecContext(ctx, `SELECT 1 FROM event WHERE id = ANY($1) ORDER BY id FOR UPDATE`, pq.Array(targets)); err != nil {
+		if _, err := tx.ExecContext(ctx, `SELECT 1 FROM event WHERE id = ANY($1) ORDER BY id FOR UPDATE`, pq.Array(ids)); err != nil {
 			return fmt.Errorf("lock events: %w", err)
 		}
 		if gate.Abandoned() {
@@ -151,7 +199,7 @@ func StoreDeletion(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 		if _, err := tx.ExecContext(ctx, `
 			WITH gone AS (DELETE FROM event WHERE id = ANY($1) RETURNING id, kind)
 			INSERT INTO deleted_event (id, kind, deleted_at) SELECT id, kind, $2 FROM gone
-			ON CONFLICT (id) DO NOTHING`, pq.Array(targets), time.Now().Unix()); err != nil {
+			ON CONFLICT (id) DO NOTHING`, pq.Array(ids), time.Now().Unix()); err != nil {
 			return fmt.Errorf("delete events: %w", err)
 		}
 	}
@@ -176,12 +224,15 @@ func StoreDeletion(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return eventstore.ErrDupEvent
 	}
+	if text := outcome(names.all, targets); text != "" {
+		khatru.Note(ctx, text)
+	}
 	return nil
 }
 
-func findTargets(ctx context.Context, tx *sql.Tx, evt *nostr.Event, names named) ([]string, error) {
-	var ids []string
-	collect := func(keep func(kind int, tags nostr.Tags) bool, query string, args ...any) error {
+func findTargets(ctx context.Context, tx *sql.Tx, evt *nostr.Event, names named) ([]target, error) {
+	var targets []target
+	collect := func(nameOf func(id string, kind int, tags nostr.Tags) string, query string, args ...any) error {
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
@@ -196,36 +247,37 @@ func findTargets(ctx context.Context, tx *sql.Tx, evt *nostr.Event, names named)
 			}
 			var tags nostr.Tags
 			_ = json.Unmarshal(tagsj, &tags)
-			if keep(kind, tags) {
-				ids = append(ids, id)
+			if name := nameOf(id, kind, tags); names.all[name] {
+				handOver := groups.IsHandOver(&nostr.Event{Kind: kind, PubKey: evt.PubKey, Tags: tags})
+				targets = append(targets, target{id: id, name: name, keep: handOver})
 			}
 		}
 		return rows.Err()
 	}
-	named := func(kind int, tags nostr.Tags) bool {
+	byAddr := func(_ string, kind int, tags nostr.Tags) string {
 		if nostr.IsReplaceableKind(kind) {
-			return names.addresses[address{kind, ""}]
+			return address{kind, ""}.name()
 		}
-		return names.addresses[address{kind, tags.GetD()}]
+		return address{kind, tags.GetD()}.name()
 	}
 	if len(names.ids) > 0 {
-		any := func(int, nostr.Tags) bool { return true }
-		if err := collect(any, `SELECT id, kind, '[]'::jsonb FROM event WHERE id = ANY($1) AND pubkey = $2 AND kind <> 5`,
+		byID := func(id string, _ int, _ nostr.Tags) string { return idName(id) }
+		if err := collect(byID, `SELECT id, kind, CASE WHEN kind = 39000 THEN tags ELSE '[]' END FROM event WHERE id = ANY($1) AND pubkey = $2 AND kind <> 5`,
 			pq.Array(names.ids), evt.PubKey); err != nil {
 			return nil, err
 		}
 	}
 	const byAddress = `SELECT id, kind, tags FROM event WHERE pubkey = $1 AND created_at <= $2 AND kind = ANY($3)`
 	if len(names.kinds) > 0 {
-		if err := collect(named, byAddress+` AND tagvalues && $4`,
+		if err := collect(byAddr, byAddress+` AND tagvalues && $4`,
 			evt.PubKey, evt.CreatedAt, pq.Array(names.kinds), pq.Array(names.dValues)); err != nil {
 			return nil, err
 		}
 	}
 	if len(names.bareKinds) > 0 {
-		if err := collect(named, byAddress, evt.PubKey, evt.CreatedAt, pq.Array(names.bareKinds)); err != nil {
+		if err := collect(byAddr, byAddress, evt.PubKey, evt.CreatedAt, pq.Array(names.bareKinds)); err != nil {
 			return nil, err
 		}
 	}
-	return ids, nil
+	return targets, nil
 }
