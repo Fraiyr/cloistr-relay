@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -340,68 +339,80 @@ func (s *SearchBackend) ClearNonSearchable(ctx context.Context) (int64, error) {
 }
 
 func (s *SearchBackend) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *nostr.Event, error) {
-	ch := make(chan *nostr.Event)
-
 	tsquery := toTSQuery(filter.Search)
 	if tsquery == "" {
+		ch := make(chan *nostr.Event)
 		close(ch)
 		return ch, nil
 	}
 	query, args := s.buildSearchQuery(filter, tsquery)
+	// All results are read before the first is passed on: the client may be slow
+	// to take them, and must not hold the database connection meanwhile.
+	ctx, cancel := context.WithTimeout(ctx, searchTime)
+	defer cancel()
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search events: %w", err)
 	}
 
-	go func() {
-		defer close(ch)
-		defer func() { _ = rows.Close() }()
+	defer func() { _ = rows.Close() }()
+	var found []*nostr.Event
+	size := 0
+	for rows.Next() {
+		var (
+			id        string
+			pubkey    string
+			createdAt int64
+			kind      int
+			tagsJSON  []byte
+			content   string
+			sig       string
+		)
 
-		for rows.Next() {
-			var (
-				id        string
-				pubkey    string
-				createdAt int64
-				kind      int
-				tagsJSON  []byte
-				content   string
-				sig       string
-			)
-
-			if err := rows.Scan(&id, &pubkey, &createdAt, &kind, &tagsJSON, &content, &sig); err != nil {
-				log.Printf("Row scan error: %v", err)
-				continue
-			}
-
-			var tags nostr.Tags
-			if err := json.Unmarshal(tagsJSON, &tags); err != nil {
-				log.Printf("Tags unmarshal error: %v", err)
-				continue
-			}
-
-			event := &nostr.Event{
-				ID:        id,
-				PubKey:    pubkey,
-				CreatedAt: nostr.Timestamp(createdAt),
-				Kind:      kind,
-				Tags:      tags,
-				Content:   content,
-				Sig:       sig,
-			}
-
-			select {
-			case ch <- event:
-			case <-ctx.Done():
-				return
-			}
+		if err := rows.Scan(&id, &pubkey, &createdAt, &kind, &tagsJSON, &content, &sig); err != nil {
+			log.Printf("Row scan error: %v", err)
+			continue
 		}
-		if err := rows.Err(); err != nil {
-			khatru.FailRead(ctx, fmt.Errorf("read search results: %w", err))
-		}
-	}()
 
+		var tags nostr.Tags
+		if err := json.Unmarshal(tagsJSON, &tags); err != nil {
+			log.Printf("Tags unmarshal error: %v", err)
+			continue
+		}
+
+		event := &nostr.Event{
+			ID:        id,
+			PubKey:    pubkey,
+			CreatedAt: nostr.Timestamp(createdAt),
+			Kind:      kind,
+			Tags:      tags,
+			Content:   content,
+			Sig:       sig,
+		}
+
+		// The best matches come first, so the rest is what matters least.
+		if size += len(content) + len(tagsJSON); size > searchBytes && len(found) > 0 {
+			log.Printf("NIP-50 search: more than %d bytes found, stopped after %d results", searchBytes, len(found))
+			cancel()
+			break
+		}
+		found = append(found, event)
+	}
+	if err := rows.Err(); err != nil && size <= searchBytes {
+		return nil, fmt.Errorf("read search results: %w", err)
+	}
+	ch := make(chan *nostr.Event, len(found))
+	for _, event := range found {
+		ch <- event
+	}
+	close(ch)
 	return ch, nil
 }
+
+const (
+	searchTime  = 15 * time.Second // for the whole search
+	searchBytes = 4 << 20          // for all results together
+)
 
 func (s *SearchBackend) buildSearchQuery(filter nostr.Filter, tsquery string) (string, []any) {
 	var conditions []string

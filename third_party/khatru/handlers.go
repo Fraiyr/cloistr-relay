@@ -88,6 +88,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 		Challenge:          hex.EncodeToString(challenge),
 		negentropySessions: xsync.NewMapOf[string, *NegentropySession](),
 		reads:              make(map[string]*openRead),
+		reading:            make(chan struct{}, max(1, rl.MaxRunningReads)),
 	}
 	ws.Context, ws.cancel = context.WithCancel(context.Background())
 
@@ -319,6 +320,12 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 						return
 					}
 
+					done, ok := ws.runRead(ctx)
+					if !ok {
+						return
+					}
+					defer done()
+
 					var total int64
 					var hll *hyperloglog.HyperLogLog
 					var err error
@@ -363,7 +370,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 						if rl.getSubRelayFromFilter != nil {
 							srl = rl.getSubRelayFromFilter(filter)
 						}
-						err := srl.handleRequest(reqCtx, env.SubscriptionID, &eose, ws, filter)
+						err := srl.handleRequest(reqCtx, env.SubscriptionID, &eose, ws, &filter)
 						if err != nil {
 							// fail everything if any filter is rejected
 							if !rl.dropRead(ws, read) {
@@ -409,7 +416,12 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 							return
 						}
 					}
+					done, ok := ws.runRead(ctx)
+					if !ok {
+						return
+					}
 					vec, err := srl.startNegentropySession(ctx, env.Filter)
+					done()
 					if err != nil {
 						// fail everything if any filter is rejected
 						reason := err.Error()

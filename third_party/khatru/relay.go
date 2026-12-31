@@ -40,12 +40,13 @@ func NewRelay() *Relay {
 
 		serveMux: &http.ServeMux{},
 
-		WriteWait:      5 * time.Second,
-		MaxReads:       512,
-		MaxFilters:     100,
-		PongWait:       60 * time.Second,
-		PingPeriod:     30 * time.Second,
-		MaxMessageSize: 512000,
+		WriteWait:       5 * time.Second,
+		MaxReads:        512,
+		MaxRunningReads: 4,
+		MaxFilters:      100,
+		PongWait:        60 * time.Second,
+		PingPeriod:      30 * time.Second,
+		MaxMessageSize:  512000,
 	}
 
 	rl.expirationManager = newExpirationManager(rl)
@@ -85,6 +86,8 @@ type Relay struct {
 	// the place to log it. Added by Cloistr, see failedread.go.
 	ReadErrorReason  func(ctx context.Context, err error) string
 	PreventBroadcast []func(ws *WebSocket, event *nostr.Event) bool
+	// HideEvent is PreventBroadcast for stored events. Added by Cloistr.
+	HideEvent []func(ctx context.Context, event *nostr.Event) bool
 
 	// these are used when this relays acts as a router
 	routes                []Route
@@ -123,12 +126,13 @@ type Relay struct {
 	httpServer *http.Server
 
 	// websocket options
-	MaxReads       int           // Cloistr: open REQs per connection.
-	MaxFilters     int           // Cloistr: filters per REQ.
-	WriteWait      time.Duration // Time allowed to write a message to the peer.
-	PongWait       time.Duration // Time allowed to read the next pong message from the peer.
-	PingPeriod     time.Duration // Send pings to peer with this period. Must be less than pongWait.
-	MaxMessageSize int64         // Maximum message size allowed from peer.
+	MaxReads        int           // Cloistr: open REQs per connection.
+	MaxRunningReads int           // Cloistr: of a connection, from the store; see runRead.
+	MaxFilters      int           // Cloistr: filters per REQ.
+	WriteWait       time.Duration // Time allowed to write a message to the peer.
+	PongWait        time.Duration // Time allowed to read the next pong message from the peer.
+	PingPeriod      time.Duration // Send pings to peer with this period. Must be less than pongWait.
+	MaxMessageSize  int64         // Maximum message size allowed from peer.
 
 	// NIP-40 expiration manager
 	expirationManager *expirationManager
