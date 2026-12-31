@@ -344,3 +344,25 @@ func categorizeRejection(msg string) string {
 	}
 	return msg
 }
+
+var readsRefused = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "nostr_relay_reads_refused_total",
+	Help: "REQs refused for too many open subscriptions on a connection or too many filters",
+})
+
+// RecordReadRefused counts a REQ refused by the relay's MaxReads or MaxFilters.
+func RecordReadRefused() { readsRefused.Inc() }
+
+var clientsDropped = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "nostr_relay_clients_dropped_total",
+	Help: "Connections the relay closed because it could not write to them, by reason: timeout, error or behind",
+}, []string{"why"})
+
+func init() {
+	for _, why := range []string{khatru.DroppedTimeout, khatru.DroppedError, khatru.DroppedBehind} {
+		clientsDropped.WithLabelValues(why) // so that each shows as 0 from the start
+	}
+}
+
+// RecordClientDropped counts a connection closed by the relay's OnClientDropped.
+func RecordClientDropped(why string) { clientsDropped.WithLabelValues(why).Inc() }

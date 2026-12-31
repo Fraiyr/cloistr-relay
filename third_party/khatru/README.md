@@ -22,8 +22,12 @@ the EOSE or the count, so the change has to be in here.
 - `adding.go`: a `d` tag without a value counts as empty.
 - `fault.go`: a fault while serving a connection closes that connection and
   calls the `OnFault` hook.
-- `websocket.go`: every write has a deadline, `WriteWait`, now 5 s; upstream
-  never uses it. A failed write closes the connection.
+- `outgoing.go` (ours): one writer per connection with bounded queues, so that
+  nobody waits for a slow client. Every write has a deadline, `WriteWait`, now
+  5 s; upstream never uses it. A failed write closes the connection, and
+  `OnClientDropped` is told why.
+- `responding.go`: `"limit":0` no longer skips `RejectFilter`.
+- `relay.go`: `MaxReads` and `MaxFilters`.
 - `listener.go`: listeners are read under the lock that guards them.
 - `handlers.go`, `listener.go`, `websocket.go`: a cancelled REQ says nothing
   more. Upstream still sends its EOSE, and a client that has reused the name

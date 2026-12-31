@@ -11,9 +11,14 @@ import (
 )
 
 type WebSocket struct {
-	conn      *websocket.Conn
-	mutex     sync.Mutex
-	writeWait time.Duration // Cloistr: the relay's WriteWait
+	conn *websocket.Conn
+
+	// Cloistr: what waits to be written; see outgoing.go.
+	answers   chan outgoing
+	live      chan outgoing
+	writeWait time.Duration // the relay's WriteWait
+	onDropped func(string)  // the relay's OnClientDropped
+	dropOnce  sync.Once
 
 	// original request
 	Request *http.Request
@@ -34,28 +39,4 @@ type WebSocket struct {
 	reads map[string]*openRead
 
 	authLock sync.Mutex
-}
-
-func (ws *WebSocket) WriteJSON(any any) error {
-	return ws.write(func() error { return ws.conn.WriteJSON(any) })
-}
-
-func (ws *WebSocket) WriteMessage(t int, b []byte) error {
-	return ws.write(func() error { return ws.conn.WriteMessage(t, b) })
-}
-
-// write gives send a deadline. Cloistr: upstream has none. A write that fails
-// closes the connection: part of a message may be out, so nothing can follow it.
-func (ws *WebSocket) write(send func() error) error {
-	ws.mutex.Lock()
-	defer ws.mutex.Unlock()
-	err := ws.conn.SetWriteDeadline(time.Now().Add(ws.writeWait))
-	if err == nil {
-		err = send()
-	}
-	if err != nil {
-		ws.cancel()
-		_ = ws.conn.Close()
-	}
-	return err
 }

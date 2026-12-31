@@ -54,6 +54,12 @@ func RejectExternalMetadata(relayPubkey string, store EventQuerier) func(context
 			return true, fmt.Sprintf("blocked: kind %d events require a d-tag", event.Kind)
 		}
 
+		// The store finds an event under each of its d tags, so with a second one
+		// it would count for a group that was not checked here.
+		if countTags(event, "d") > 1 {
+			return true, fmt.Sprintf("blocked: kind %d events name one group, in one d-tag", event.Kind)
+		}
+
 		// If we have a store, use the full ownership resolver (transfer chain
 		// + delegated admin check for 39002).
 		if store != nil {

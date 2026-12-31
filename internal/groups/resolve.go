@@ -225,7 +225,10 @@ func queryGroupEvents(ctx context.Context, q EventQuerier, kind int, dTag string
 	}
 	var events []*nostr.Event
 	for evt := range ch {
-		events = append(events, evt)
+		// An event stored under a second d tag is about another group.
+		if evt.Tags.GetD() == dTag {
+			events = append(events, evt)
+		}
 	}
 	return events, nil
 }
@@ -250,6 +253,16 @@ func latestEventFrom(events []*nostr.Event, pubkey string) *nostr.Event {
 		return candidates[i].ID > candidates[j].ID
 	})
 	return candidates[0]
+}
+
+func countTags(event *nostr.Event, tagName string) int {
+	n := 0
+	for _, tag := range event.Tags {
+		if len(tag) > 0 && tag[0] == tagName {
+			n++
+		}
+	}
+	return n
 }
 
 // getTagValue returns the value of the first tag with the given name,

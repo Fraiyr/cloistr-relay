@@ -80,7 +80,10 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 
 	ws := &WebSocket{
 		conn:               conn,
+		answers:            make(chan outgoing, maxAnswersWaiting),
+		live:               make(chan outgoing, maxLiveWaiting),
 		writeWait:          rl.WriteWait,
+		onDropped:          rl.OnClientDropped,
 		Request:            r,
 		Challenge:          hex.EncodeToString(challenge),
 		negentropySessions: xsync.NewMapOf[string, *NegentropySession](),
@@ -111,6 +114,11 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 
 		rl.removeClientAndListeners(ws)
 	}
+
+	go func() {
+		defer rl.closeOnFault(ws)
+		ws.writeQueued()
+	}()
 
 	go func() {
 		defer kill()
@@ -164,6 +172,14 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 			case *nostr.ReqEnvelope:
 				if utf8.RuneCountInString(env.SubscriptionID) > maxReadName {
 					ws.WriteJSON(nostr.ClosedEnvelope{SubscriptionID: env.SubscriptionID, Reason: "invalid: a subscription name has at most 64 characters"})
+					continue
+				}
+				if reason := rl.tooMuch(ws, env); reason != "" {
+					if rl.OnReadRefused != nil {
+						rl.OnReadRefused()
+					}
+					rl.endRead(ws, env.SubscriptionID) // it would have replaced this one
+					ws.WriteJSON(nostr.ClosedEnvelope{SubscriptionID: env.SubscriptionID, Reason: reason})
 					continue
 				}
 				read = rl.startRead(ctx, ws, env.SubscriptionID)
