@@ -145,14 +145,18 @@ func (r *Reader) readBatch(ctx context.Context, filter nostr.Filter, skip []stri
 		return nil, false, err
 	}
 	// The database cuts the batch: what is left unread at the end of a query
-	// comes over the connection all the same. pg_column_size would do for tags
-	// only if they were not stored compressed.
+	// comes over the connection all the same. An event counts for what it takes in
+	// memory here: a tag and each of its values cost some 24 bytes beside their
+	// text, so many short ones take far more than they look. In the text of tags
+	// a value has two quotes and a tag one bracket.
 	n := len(args)
 	query = fmt.Sprintf(`SELECT id, pubkey, created_at, kind, tags, content, sig, total FROM (
 			SELECT q.*, count(*) OVER () AS total,
 				row_number() OVER newest AS place,
-				sum(octet_length(content) + octet_length(tags::text)) OVER newest AS size
-			FROM (%s) q WHERE NOT (id = ANY($%d::text[]))
+				sum(octet_length(content) + octet_length(tag_text)
+					+ 12 * (octet_length(tag_text) - octet_length(replace(tag_text, '"', '')))
+					+ 24 * (octet_length(tag_text) - octet_length(replace(tag_text, '[', '')))) OVER newest AS size
+			FROM (%s) q, LATERAL (SELECT q.tags::text AS tag_text OFFSET 0) t WHERE NOT (id = ANY($%d::text[]))
 			WINDOW newest AS (ORDER BY created_at DESC, id ROWS UNBOUNDED PRECEDING)
 		) sized WHERE place = 1 OR size <= $%d ORDER BY place`, query, n+1, n+2)
 	if skip == nil {

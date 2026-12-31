@@ -89,6 +89,22 @@ func TestABatchCountsUncompressedTags(t *testing.T) {
 	}
 }
 
+// Many short tags take several times their text in memory.
+func TestABatchCountsWhatTagsCost(t *testing.T) {
+	w := newWritePath(t, 0)
+	for i := range 10 { // 50 KB of text each, 370 KB in memory
+		if _, err := w.admin.Exec(`INSERT INTO event (id, pubkey, created_at, kind, tags, content, sig)
+			SELECT $1, 'pk', $2, 1, jsonb_agg(jsonb_build_array('a', 'a')), '', 'sig' FROM generate_series(1, 5000)`,
+			fmt.Sprintf("%064x", i), 1000+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := storage.NewReader(batchBackend(w)).FirstBatch(nostr.Filter{Kinds: []int{1}, Limit: 10})
+	if err != nil || n != 2 {
+		t.Errorf("first batch has %d events, want 2 (%v)", n, err)
+	}
+}
+
 // Events deleted between two batches do not let a read pass its limit.
 func TestALongReadKeepsItsLimit(t *testing.T) {
 	w := newWritePath(t, 0)
