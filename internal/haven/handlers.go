@@ -247,7 +247,7 @@ func RegisterHandlers(relay *khatru.Relay, cfg *Config) *Handler {
 
 	// Register filter overwrite handler
 	relay.OverwriteFilter = append(relay.OverwriteFilter, handler.OverwriteFilter())
-	relay.RejectCountFilter = append(relay.RejectCountFilter, handler.RejectFilter())
+	relay.RejectCountFilter = append(relay.RejectCountFilter, handler.RejectFilter(), handler.router.rejectPrivateCount)
 	handler.router.hidePrivateEvents(relay)
 
 	// Register event saved handler for logging
@@ -706,7 +706,7 @@ func RegisterMultiUserHandlers(relay *khatru.Relay, cfg *Config, multiCfg *Multi
 
 	// Register filter overwrite handler
 	relay.OverwriteFilter = append(relay.OverwriteFilter, handler.OverwriteFilter())
-	relay.RejectCountFilter = append(relay.RejectCountFilter, handler.RejectFilter())
+	relay.RejectCountFilter = append(relay.RejectCountFilter, handler.RejectFilter(), handler.router.rejectPrivateCount)
 	handler.router.hidePrivateEvents(relay)
 
 	// Register event saved handler for logging
