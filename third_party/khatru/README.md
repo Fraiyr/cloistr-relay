@@ -24,7 +24,8 @@ the EOSE or the count, so the change has to be in here.
   calls the `OnFault` hook.
 - `outgoing.go` (ours): one writer per connection with bounded queues, so that
   nobody waits for a slow client. Every write has a deadline, `WriteWait`, now
-  5 s; upstream never uses it. A failed write closes the connection.
+  5 s; upstream never uses it. A failed write closes the connection, and
+  `OnClientDropped` is told why.
 - `responding.go`: `"limit":0` no longer skips `RejectFilter`.
 - `relay.go`: `MaxReads` and `MaxFilters`.
 - `listener.go`: listeners are read under the lock that guards them.

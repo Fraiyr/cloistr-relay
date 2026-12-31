@@ -17,6 +17,8 @@ type WebSocket struct {
 	answers   chan outgoing
 	live      chan outgoing
 	writeWait time.Duration // the relay's WriteWait
+	onDropped func(string)  // the relay's OnClientDropped
+	dropOnce  sync.Once
 
 	// original request
 	Request *http.Request

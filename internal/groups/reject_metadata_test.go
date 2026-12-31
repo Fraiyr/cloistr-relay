@@ -541,3 +541,45 @@ func TestRejectExternalMetadata_NoExpiration(t *testing.T) {
 		}
 	}
 }
+
+// anyD is a store that finds an event under each of its d tags, as the real
+// one does.
+type anyD []*nostr.Event
+
+func (s anyD) QueryEvents(_ context.Context, f nostr.Filter) (chan *nostr.Event, error) {
+	ch := make(chan *nostr.Event, len(s))
+	for _, evt := range s {
+		if f.Matches(evt) {
+			ch <- evt
+		}
+	}
+	close(ch)
+	return ch, nil
+}
+
+func TestGroupEventsNameOneGroup(t *testing.T) {
+	a := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
+	b := "bbbb000000000000" + "cccc111122223333cccc111122223333cccc111122223333"
+	group, other := "my-space-abcdef0123456789-a1b2c3d4", "mine-abcdef0123456789-00000000"
+	handOver := metadataEvent(39000, a, group, 1000, nostr.Tag{"transfer-to", b})
+	// A's own group, with the one A handed over as a second name.
+	both := metadataEvent(39000, a, other, 2000, nostr.Tag{"d", group})
+
+	reject := RejectExternalMetadata("relay-pubkey", anyD{handOver})
+	for kind := 39000; kind <= 39009; kind++ {
+		for _, second := range []nostr.Tag{{"d", group}, {"d", other}, {"d", ""}, {"d"}} {
+			evt := &nostr.Event{Kind: kind, PubKey: a, Tags: nostr.Tags{{"d", other}, second}}
+			if blocked, _ := reject(context.Background(), evt); !blocked {
+				t.Errorf("kind %d with a second d tag %v was accepted", kind, second)
+			}
+		}
+	}
+	if blocked, msg := reject(context.Background(), metadataEvent(39000, a, other, 2000)); blocked {
+		t.Errorf("one d tag: %s", msg)
+	}
+
+	// One stored before that rule changes nothing.
+	if owner, err := ResolveOwner(context.Background(), anyD{handOver, both}, group); err != nil || owner != b {
+		t.Errorf("owner %s %v, want %s", owner, err, b)
+	}
+}

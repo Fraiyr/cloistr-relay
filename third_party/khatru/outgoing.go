@@ -12,6 +12,7 @@ package khatru
 
 import (
 	"errors"
+	"net"
 	"time"
 )
 
@@ -61,7 +62,7 @@ func (ws *WebSocket) writeLive(v any) bool {
 	case ws.live <- outgoing{json: v}:
 		return true
 	default:
-		ws.close()
+		ws.drop(DroppedBehind)
 		return false
 	}
 }
@@ -88,9 +89,33 @@ func (ws *WebSocket) writeQueued() {
 			err = ws.conn.WriteMessage(m.kind, m.raw)
 		}
 		if err != nil {
-			return // part of the message may be out, so nothing can follow it
+			// Part of the message may be out, so nothing can follow it.
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				ws.drop(DroppedTimeout)
+			} else {
+				ws.drop(DroppedError)
+			}
+			return
 		}
 	}
+}
+
+// Why the relay closed a connection it could not write to, for OnClientDropped.
+const (
+	DroppedTimeout = "timeout" // a write took longer than WriteWait
+	DroppedError   = "error"   // a write failed at once: mostly a client that has just gone
+	DroppedBehind  = "behind"  // more live events were waiting than maxLiveWaiting
+)
+
+// drop closes the connection and reports why, once, unless it was closed before.
+func (ws *WebSocket) drop(why string) {
+	ws.dropOnce.Do(func() {
+		if ws.onDropped != nil && ws.Context.Err() == nil {
+			ws.onDropped(why)
+		}
+	})
+	ws.close()
 }
 
 // close ends the connection; its receiving loop then cleans up.

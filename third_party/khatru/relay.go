@@ -65,6 +65,7 @@ type Relay struct {
 	OnFault                   func()                                                // Cloistr: see fault.go
 	OnReadRefused             func()                                                // Cloistr: a REQ went over MaxReads or MaxFilters
 	DeletionRequest           []func(ctx context.Context, event *nostr.Event) error // Cloistr: see adding.go
+	OnClientDropped           func(why string)                                      // Cloistr: see outgoing.go
 	DeleteEvent               []func(ctx context.Context, event *nostr.Event) error
 	OnEventSaved              []func(ctx context.Context, event *nostr.Event)
 	OnEphemeralEvent          []func(ctx context.Context, event *nostr.Event)

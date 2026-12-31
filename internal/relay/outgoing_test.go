@@ -28,7 +28,11 @@ func answerTo(t *testing.T, c *websocket.Conn, message string) string {
 
 // A live event never waits for a client, however long a write may take.
 func TestBroadcastNeverWaits(t *testing.T) {
-	rl, dial := writeDeadlineRelay(t, func(rl *khatru.Relay) { rl.WriteWait = time.Hour })
+	dropped := make(chan string, 10)
+	rl, dial := writeDeadlineRelay(t, func(rl *khatru.Relay) {
+		rl.WriteWait = time.Hour
+		rl.OnClientDropped = func(why string) { dropped <- why }
+	})
 	slowReader(t, rl, dial())
 	evt := &nostr.Event{Kind: 1, Content: strings.Repeat("x", 100_000), Tags: nostr.Tags{}}
 	start := time.Now()
@@ -40,6 +44,56 @@ func TestBroadcastNeverWaits(t *testing.T) {
 		t.Errorf("took %v", took)
 	}
 	waitForListeners(t, rl, 0)
+	wantDropped(t, dropped, khatru.DroppedBehind)
+}
+
+// wantDropped checks that one client was dropped, for the reason why.
+func wantDropped(t *testing.T, dropped chan string, why string) {
+	t.Helper()
+	select {
+	case got := <-dropped:
+		if got != why {
+			t.Errorf("dropped for %q, want %q", got, why)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("nobody was dropped, want %q", why)
+	}
+	select {
+	case got := <-dropped:
+		t.Errorf("dropped again, for %q", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestATimedOutWriteIsReported(t *testing.T) {
+	dropped := make(chan string, 10)
+	rl, dial := writeDeadlineRelay(t, func(rl *khatru.Relay) {
+		rl.OnClientDropped = func(why string) { dropped <- why }
+	})
+	slowReader(t, rl, dial())
+	for range 100 { // fewer than may wait, but more than the buffers hold
+		rl.BroadcastEvent(&nostr.Event{Kind: 1, Content: strings.Repeat("x", 100_000), Tags: nostr.Tags{}})
+	}
+	wantDropped(t, dropped, khatru.DroppedTimeout)
+}
+
+func TestAClientThatLeavesIsNotDropped(t *testing.T) {
+	dropped := make(chan string, 10)
+	rl, dial := writeDeadlineRelay(t, func(rl *khatru.Relay) {
+		rl.OnClientDropped = func(why string) { dropped <- why }
+	})
+	c := dial()
+	if got := answerTo(t, c, `["REQ","s",{"kinds":[1]}]`); got != `["EOSE","s"]` {
+		t.Fatal(got)
+	}
+	_ = c.Close()
+	waitForListeners(t, rl, 0)
+	rl.BroadcastEvent(&nostr.Event{Kind: 1, Tags: nostr.Tags{}})
+	select {
+	case why := <-dropped:
+		t.Errorf("counted as dropped: %s", why)
+	case <-time.After(200 * time.Millisecond):
+	}
 }
 
 // A slow client that reads gets everything it asked for, in order, though it is
