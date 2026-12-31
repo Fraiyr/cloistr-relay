@@ -43,7 +43,7 @@ func TestGoodbye(t *testing.T) {
 	defer cancel()
 	stopped := make(chan struct{})
 	go func() { rl.SayGoodbye(ctx); close(stopped) }()
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(500 * time.Millisecond) // both have had their turn
 	if err := c.WriteMessage(websocket.TextMessage, []byte(`["REQ","late",{"kinds":[1]}]`)); err != nil {
 		t.Errorf("cut off while its event was being saved: %v", err)
 	}
@@ -97,4 +97,42 @@ func TestGoodbyesAreSpreadOut(t *testing.T) {
 	if took := last.Sub(first); took < 500*time.Millisecond {
 		t.Errorf("all closed within %v", took)
 	}
+}
+
+// Until its own goodbye a connection works: an event sent while others are
+// already being closed is saved and answered.
+func TestAConnectionWorksUntilItsGoodbye(t *testing.T) {
+	rl, dial := writeDeadlineRelay(t, func(rl *khatru.Relay) { rl.GoodbyeSpread = 3 * time.Second })
+	const clients = 10
+	conns := make([]*websocket.Conn, clients)
+	for i := range conns {
+		conns[i] = dial()
+		if got := answerTo(t, conns[i], `["REQ","s",{"kinds":[9]}]`); got != `["EOSE","s"]` {
+			t.Fatal(got)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() { rl.SayGoodbye(ctx); close(stopped) }()
+	time.Sleep(500 * time.Millisecond)
+	saved := 0
+	for i, c := range conns {
+		evt := nostr.Event{Kind: 1, CreatedAt: nostr.Timestamp(1000 + i), Tags: nostr.Tags{}}
+		if err := evt.Sign(nostr.GeneratePrivateKey()); err != nil {
+			t.Fatal(err)
+		}
+		if c.WriteJSON(nostr.EventEnvelope{Event: evt}) != nil {
+			continue
+		}
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, got, err := c.ReadMessage(); err == nil && strings.HasPrefix(string(got), `["OK","`+evt.ID+`",true`) {
+			saved++
+		}
+	}
+	// About two have had their goodbye by then; a slow machine may add some.
+	if saved < clients/2 {
+		t.Errorf("%d of %d events were answered", saved, clients)
+	}
+	<-stopped
 }

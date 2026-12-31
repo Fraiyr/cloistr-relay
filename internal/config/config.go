@@ -225,7 +225,7 @@ func Load() (*Config, error) {
 		WoTCollabRateLimit:         20,
 		RateLimitFiltersPerSec:     20,  // 20 queries/sec per IP
 		RateLimitConnectionsPerSec: 5,   // 5 connections/sec per IP
-		MaxConnectionsPerIP:        200,
+		MaxConnectionsPerIP:        50,
 		// Private addresses: in-house clients that share one, and everybody if a
 		// proxy in front does not set X-Real-IP.
 		MaxConnectionsExempt: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "fc00::/7", "::1"},

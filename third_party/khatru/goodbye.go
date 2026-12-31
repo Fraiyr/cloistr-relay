@@ -11,15 +11,13 @@ import (
 	"github.com/fasthttp/websocket"
 )
 
-// SayGoodbye ends all connections before the process stops. New messages are no
-// longer handled; events already being saved are finished and answered, and then
-// each client is told that the relay is going away, after everything that waits
-// for it. ctx is the time for all of it: what is left then is cut.
+// SayGoodbye ends all connections before the process stops, one after the other
+// over GoodbyeSpread. Until its turn a connection goes on as before. Then its new
+// messages are no longer handled; events already being saved are finished and
+// answered, and the client is told that the relay is going away, after everything
+// that waits for it. ctx is the time for all of it: what is left then is cut.
 func (rl *Relay) SayGoodbye(ctx context.Context) {
-	rl.stopping.Store(true)
-	for rl.saving.Load() > 0 && ctx.Err() == nil {
-		time.Sleep(10 * time.Millisecond)
-	}
+	rl.stopping.Store(true) // no new connections
 
 	rl.clientsMutex.RLock()
 	open := make([]*WebSocket, 0, len(rl.clients))
@@ -43,6 +41,10 @@ func (rl *Relay) SayGoodbye(ctx context.Context) {
 				return
 			case <-ctx.Done():
 				return
+			}
+			ws.stopping.Store(true)
+			for ws.saving.Load() > 0 && ctx.Err() == nil {
+				time.Sleep(10 * time.Millisecond)
 			}
 			select {
 			case ws.answers <- outgoing{kind: websocket.CloseMessage, raw: goodbye}:

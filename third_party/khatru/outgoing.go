@@ -22,7 +22,7 @@ import (
 
 const (
 	maxAnswersWaiting = 16
-	maxAnswerBytes    = 1 << 20 // of those, or one answer that is larger
+	maxAnswerBytes    = 256 << 10 // of those, or one answer that is larger
 	// An event waits here as a reference, shared by all connections it goes to.
 	maxLiveWaiting = 256
 	maxLiveBytes   = 8 << 20

@@ -117,7 +117,6 @@ type Relay struct {
 
 	// Cloistr: see goodbye.go.
 	stopping atomic.Bool
-	saving   atomic.Int32 // EVENT messages being handled
 
 	// set this to true to support negentropy
 	Negentropy bool

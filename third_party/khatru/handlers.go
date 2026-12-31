@@ -61,6 +61,11 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if rl.stopping.Load() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+
 	conn, err := rl.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		rl.Log.Printf("failed to upgrade websocket: %v\n", err)
@@ -162,9 +167,9 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 
 			// Cloistr: counted before the check, so that SayGoodbye either sees
 			// this message or keeps it from being handled.
-			rl.saving.Add(1)
-			if rl.stopping.Load() {
-				rl.saving.Add(-1)
+			ws.saving.Add(1)
+			if ws.stopping.Load() {
+				ws.saving.Add(-1)
 				continue
 			}
 
@@ -176,7 +181,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 
 			_, isEvent := envelope.(*nostr.EventEnvelope)
 			if !isEvent {
-				rl.saving.Add(-1)
+				ws.saving.Add(-1)
 			}
 
 			// Cloistr: what follows runs beside the messages before and after it, so
@@ -205,7 +210,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 			// then delegate to the goroutine
 			go func(message string) {
 				if isEvent {
-					defer rl.saving.Add(-1)
+					defer ws.saving.Add(-1)
 				}
 				defer rl.closeOnFault(ws)
 				if err != nil {
