@@ -38,3 +38,27 @@ func (r *Router) hidePrivateEvents(relay *khatru.Relay) {
 		return hidden(ws.AuthedPublicKey, evt)
 	})
 }
+
+// rejectPrivateCount refuses a count that would include other people's private
+// events: a count cannot leave them out one by one.
+func (r *Router) rejectPrivateCount(ctx context.Context, filter nostr.Filter) (bool, string) {
+	private := len(filter.Kinds) == 0
+	for _, kind := range filter.Kinds {
+		private = private || r.privateKinds[kind]
+	}
+	if !private {
+		return false, ""
+	}
+	reader := khatru.GetAuthed(ctx)
+	own := reader != "" && len(filter.Authors) > 0
+	for _, author := range filter.Authors {
+		own = own && author == reader
+	}
+	switch {
+	case own:
+		return false, ""
+	case reader == "":
+		return true, "auth-required: only your own private events can be counted; name public kinds, or sign in"
+	}
+	return true, "restricted: only your own private events can be counted; name public kinds, or yourself as the author"
+}

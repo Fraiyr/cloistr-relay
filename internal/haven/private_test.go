@@ -61,3 +61,21 @@ func TestPrivateEventsAreHidden(t *testing.T) {
 		_ = c.Close()
 	}
 }
+
+func TestPrivateEventsAreNotCounted(t *testing.T) {
+	owner := strings.Repeat("a", 64)
+	router := NewHandler(&Config{Enabled: true, OwnerPubkey: owner, PrivateKinds: []int{30024}}).router
+	for _, tc := range []struct {
+		filter nostr.Filter
+		want   bool
+	}{
+		{nostr.Filter{}, false},
+		{nostr.Filter{Authors: []string{owner}}, false},
+		{nostr.Filter{Kinds: []int{1, 30024}}, false},
+		{nostr.Filter{Kinds: []int{1}}, true},
+	} {
+		if refused, msg := router.rejectPrivateCount(context.Background(), tc.filter); refused == tc.want {
+			t.Errorf("%v: refused=%v %s", tc.filter, refused, msg)
+		}
+	}
+}
