@@ -71,7 +71,7 @@ func TestATimedOutWriteIsReported(t *testing.T) {
 		rl.OnClientDropped = func(why string) { dropped <- why }
 	})
 	slowReader(t, rl, dial())
-	for range 100 { // fewer than may wait, but more than the buffers hold
+	for range 60 { // fewer than may wait, but more than the buffers hold
 		rl.BroadcastEvent(&nostr.Event{Kind: 1, Content: strings.Repeat("x", 100_000), Tags: nostr.Tags{}})
 	}
 	wantDropped(t, dropped, khatru.DroppedTimeout)
@@ -175,5 +175,104 @@ func TestReadsAreLimited(t *testing.T) {
 	waitForListeners(t, rl, 2)
 	if n := refused.Load(); n != 2 {
 		t.Errorf("counted %d refusals, want 2", n)
+	}
+}
+
+// A client that takes nothing has at most four reads running, and little of
+// what they found waits for it. Others are answered meanwhile.
+func TestASlowClientHoldsFewReads(t *testing.T) {
+	var running, most, passedOn atomic.Int32
+	query := func(ctx context.Context, f nostr.Filter) (chan *nostr.Event, error) {
+		ch := make(chan *nostr.Event)
+		if f.Kinds[0] == 2 {
+			close(ch)
+			return ch, nil
+		}
+		if n := running.Add(1); n > most.Load() {
+			most.Store(n)
+		}
+		go func() {
+			defer close(ch)
+			defer running.Add(-1)
+			for range 50 {
+				select {
+				case ch <- &nostr.Event{Kind: 1, Content: strings.Repeat("x", 400_000), Tags: nostr.Tags{}}:
+					passedOn.Add(1)
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return ch, nil
+	}
+	_, dial := writeDeadlineRelay(t, func(rl *khatru.Relay) {
+		rl.WriteWait = time.Hour
+		rl.QueryEvents = append(rl.QueryEvents, query)
+	})
+	slow, other := dial(), dial()
+	for i := range 25 {
+		if err := slow.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf(`["REQ","s%d",{"kinds":[1]}]`, i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for deadline := time.Now().Add(10 * time.Second); running.Load() < 4 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := most.Load(); n != 4 {
+		t.Errorf("%d reads at once, want 4", n)
+	}
+	// Two wait, one is being written, each read has one in hand, and the
+	// socket's buffers take a few.
+	if n := passedOn.Load(); n > 20 {
+		t.Errorf("%d events of 400 KB were taken from the store", n)
+	}
+	if got := answerTo(t, other, `["REQ","o",{"kinds":[2]}]`); got != `["EOSE","o"]` {
+		t.Errorf("another client: %s", got)
+	}
+	_ = slow.Close()
+	for deadline := time.Now().Add(10 * time.Second); running.Load() > 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d reads still running after the client left", running.Load())
+		}
+	}
+}
+
+// What a client may not ask for does not reach it as a new event either.
+func TestNewEventsFollowTheNarrowedFilter(t *testing.T) {
+	rl, dial := writeDeadlineRelay(t, func(rl *khatru.Relay) {
+		rl.OverwriteFilter = append(rl.OverwriteFilter, func(_ context.Context, f *nostr.Filter) { f.Kinds = []int{1} })
+	})
+	c := dial()
+	if got := answerTo(t, c, `["REQ","s",{"kinds":[1,4]}]`); got != `["EOSE","s"]` {
+		t.Fatal(got)
+	}
+	waitForListeners(t, rl, 1)
+	rl.BroadcastEvent(&nostr.Event{Kind: 4, Content: "private", Tags: nostr.Tags{}})
+	rl.BroadcastEvent(&nostr.Event{Kind: 1, Content: "public", Tags: nostr.Tags{}})
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, got, err := c.ReadMessage(); err != nil || !strings.Contains(string(got), "public") {
+		t.Errorf("first came %s %v", got, err)
+	}
+}
+
+// An event saved while a REQ's query runs is a new one for it.
+func TestAnEventDuringTheQueryArrives(t *testing.T) {
+	_, dial := writeDeadlineRelay(t, func(rl *khatru.Relay) {
+		rl.QueryEvents = append(rl.QueryEvents, func(context.Context, nostr.Filter) (chan *nostr.Event, error) {
+			rl.BroadcastEvent(&nostr.Event{Kind: 1, Content: "meanwhile", Tags: nostr.Tags{}})
+			ch := make(chan *nostr.Event)
+			close(ch)
+			return ch, nil
+		})
+	})
+	c := dial()
+	got := answerTo(t, c, `["REQ","s",{"kinds":[1]}]`)
+	if !strings.Contains(got, "meanwhile") {
+		_, second, _ := c.ReadMessage()
+		got += string(second)
+	}
+	if !strings.Contains(got, "meanwhile") {
+		t.Errorf("got %s", got)
 	}
 }

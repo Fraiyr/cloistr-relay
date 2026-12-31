@@ -88,6 +88,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 		Challenge:          hex.EncodeToString(challenge),
 		negentropySessions: xsync.NewMapOf[string, *NegentropySession](),
 		reads:              make(map[string]*openRead),
+		reading:            make(chan struct{}, max(1, rl.MaxRunningReads)),
 	}
 	ws.Context, ws.cancel = context.WithCancel(context.Background())
 
@@ -159,11 +160,24 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 
+			// Cloistr: counted before the check, so that SayGoodbye either sees
+			// this message or keeps it from being handled.
+			rl.saving.Add(1)
+			if rl.stopping.Load() {
+				rl.saving.Add(-1)
+				continue
+			}
+
 			// this is safe because ReadMessage() will always create a new slice
 			message := unsafe.String(unsafe.SliceData(msgb), len(msgb))
 
 			// parse messages sequentially otherwise sonic breaks
 			envelope, err := smp.ParseMessage(message)
+
+			_, isEvent := envelope.(*nostr.EventEnvelope)
+			if !isEvent {
+				rl.saving.Add(-1)
+			}
 
 			// Cloistr: what follows runs beside the messages before and after it, so
 			// opening and closing a REQ happens here, in the order they were sent.
@@ -190,6 +204,9 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 
 			// then delegate to the goroutine
 			go func(message string) {
+				if isEvent {
+					defer rl.saving.Add(-1)
+				}
 				defer rl.closeOnFault(ws)
 				if err != nil {
 					if err == nostr.UnknownLabel && rl.Negentropy {
@@ -251,11 +268,12 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 						srl = rl.getSubRelayFromEvent(&env.Event)
 					}
 
+					ctx, note := withNote(ctx)
 					var ok bool
 					var writeErr error
 					var skipBroadcast bool
 
-					if env.Event.Kind == 5 {
+					if env.Event.Kind == 5 && len(srl.DeletionRequest) == 0 {
 						// this always returns "blocked: " whenever it returns an error
 						writeErr = srl.handleDeleteRequest(ctx, &env.Event)
 					}
@@ -273,6 +291,9 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 					var reason string
 					if writeErr == nil {
 						ok = true
+						if text := note.Load(); text != nil {
+							reason = *text
+						}
 						for _, ovw := range srl.OverwriteResponseEvent {
 							ovw(ctx, &env.Event)
 						}
@@ -302,6 +323,12 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 						ws.WriteJSON(nostr.ClosedEnvelope{SubscriptionID: env.SubscriptionID, Reason: "unsupported: this relay does not support NIP-45"})
 						return
 					}
+
+					done, ok := ws.runRead(ctx)
+					if !ok {
+						return
+					}
+					defer done()
 
 					var total int64
 					var hll *hyperloglog.HyperLogLog
@@ -347,7 +374,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 						if rl.getSubRelayFromFilter != nil {
 							srl = rl.getSubRelayFromFilter(filter)
 						}
-						err := srl.handleRequest(reqCtx, env.SubscriptionID, &eose, ws, filter)
+						err := srl.handleRequest(reqCtx, env.SubscriptionID, &eose, ws, &filter, func() { rl.addReadListener(ws, read, srl, filter) })
 						if err != nil {
 							// fail everything if any filter is rejected
 							if !rl.dropRead(ws, read) {
@@ -359,8 +386,6 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 							}
 							ws.WriteJSON(nostr.ClosedEnvelope{SubscriptionID: env.SubscriptionID, Reason: reason})
 							return
-						} else {
-							rl.addReadListener(ws, read, srl, filter)
 						}
 					}
 
@@ -393,7 +418,12 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 							return
 						}
 					}
+					done, ok := ws.runRead(ctx)
+					if !ok {
+						return
+					}
 					vec, err := srl.startNegentropySession(ctx, env.Filter)
+					done()
 					if err != nil {
 						// fail everything if any filter is rejected
 						reason := err.Error()

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fasthttp/websocket"
@@ -39,12 +40,13 @@ func NewRelay() *Relay {
 
 		serveMux: &http.ServeMux{},
 
-		WriteWait:      5 * time.Second,
-		MaxReads:       512,
-		MaxFilters:     100,
-		PongWait:       60 * time.Second,
-		PingPeriod:     30 * time.Second,
-		MaxMessageSize: 512000,
+		WriteWait:       5 * time.Second,
+		MaxReads:        512,
+		MaxRunningReads: 4,
+		MaxFilters:      100,
+		PongWait:        60 * time.Second,
+		PingPeriod:      30 * time.Second,
+		MaxMessageSize:  512000,
 	}
 
 	rl.expirationManager = newExpirationManager(rl)
@@ -62,9 +64,10 @@ type Relay struct {
 	OverwriteDeletionOutcome  []func(ctx context.Context, target *nostr.Event, deletion *nostr.Event) (acceptDeletion bool, msg string)
 	StoreEvent                []func(ctx context.Context, event *nostr.Event) error
 	ReplaceEvent              []func(ctx context.Context, event *nostr.Event) error
-	OnFault                   func()           // Cloistr: see fault.go
-	OnReadRefused             func()           // Cloistr: a REQ went over MaxReads or MaxFilters
-	OnClientDropped           func(why string) // Cloistr: see outgoing.go
+	OnFault                   func()                                                // Cloistr: see fault.go
+	OnReadRefused             func()                                                // Cloistr: a REQ went over MaxReads or MaxFilters
+	DeletionRequest           []func(ctx context.Context, event *nostr.Event) error // Cloistr: see adding.go
+	OnClientDropped           func(why string)                                      // Cloistr: see outgoing.go
 	DeleteEvent               []func(ctx context.Context, event *nostr.Event) error
 	OnEventSaved              []func(ctx context.Context, event *nostr.Event)
 	OnEphemeralEvent          []func(ctx context.Context, event *nostr.Event)
@@ -84,6 +87,8 @@ type Relay struct {
 	// the place to log it. Added by Cloistr, see failedread.go.
 	ReadErrorReason  func(ctx context.Context, err error) string
 	PreventBroadcast []func(ws *WebSocket, event *nostr.Event) bool
+	// HideEvent is PreventBroadcast for stored events. Added by Cloistr.
+	HideEvent []func(ctx context.Context, event *nostr.Event) bool
 
 	// these are used when this relays acts as a router
 	routes                []Route
@@ -109,6 +114,10 @@ type Relay struct {
 	listeners    []listener
 	clientsMutex sync.RWMutex
 
+	// Cloistr: see goodbye.go.
+	stopping atomic.Bool
+	saving   atomic.Int32 // EVENT messages being handled
+
 	// set this to true to support negentropy
 	Negentropy bool
 
@@ -118,12 +127,13 @@ type Relay struct {
 	httpServer *http.Server
 
 	// websocket options
-	MaxReads       int           // Cloistr: open REQs per connection.
-	MaxFilters     int           // Cloistr: filters per REQ.
-	WriteWait      time.Duration // Time allowed to write a message to the peer.
-	PongWait       time.Duration // Time allowed to read the next pong message from the peer.
-	PingPeriod     time.Duration // Send pings to peer with this period. Must be less than pongWait.
-	MaxMessageSize int64         // Maximum message size allowed from peer.
+	MaxReads        int           // Cloistr: open REQs per connection.
+	MaxRunningReads int           // Cloistr: of a connection, from the store; see runRead.
+	MaxFilters      int           // Cloistr: filters per REQ.
+	WriteWait       time.Duration // Time allowed to write a message to the peer.
+	PongWait        time.Duration // Time allowed to read the next pong message from the peer.
+	PingPeriod      time.Duration // Send pings to peer with this period. Must be less than pongWait.
+	MaxMessageSize  int64         // Maximum message size allowed from peer.
 
 	// NIP-40 expiration manager
 	expirationManager *expirationManager

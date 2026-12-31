@@ -27,7 +27,11 @@ the EOSE or the count, so the change has to be in here.
   5 s; upstream never uses it. A failed write closes the connection, and
   `OnClientDropped` is told why.
 - `responding.go`: `"limit":0` no longer skips `RejectFilter`.
-- `relay.go`: `MaxReads` and `MaxFilters`.
+- `relay.go`: `MaxReads`, `MaxRunningReads` and `MaxFilters`.
+- `responding.go`: new events are matched with the filter as `OverwriteFilter`
+  left it; upstream uses the client's own.
+- `relay.go`: the `HideEvent` hook, for stored events a client may not see.
+- `goodbye.go` (ours): `SayGoodbye`, for before the process stops.
 - `listener.go`: listeners are read under the lock that guards them.
 - `handlers.go`, `listener.go`, `websocket.go`: a cancelled REQ says nothing
   more. Upstream still sends its EOSE, and a client that has reused the name
@@ -35,6 +39,11 @@ the EOSE or the count, so the change has to be in here.
   were sent, and a REQ replaces an open one of the same name (NIP-01). A REQ
   that is refused or fails leaves no listener behind, and a name has at most 64
   characters (NIP-01).
+- `adding.go`, `handlers.go`, `relay.go`: the `DeletionRequest` hook, which
+  handles a kind 5 as a whole, after the write checks; without one, khatru does
+  it as before. A stored deletion stops an event only if the event's own author
+  signed it.
+- `note.go` (ours): `Note`, the text of an OK true.
 - `negentropy.go`: a failed NIP-77 read is an error, not an empty set.
 
 The exact copy is its own commit, de43d1b9, so

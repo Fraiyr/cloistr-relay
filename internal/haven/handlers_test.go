@@ -350,7 +350,7 @@ func TestOverwriteFilter_Unauthenticated_RemovePrivateKinds(t *testing.T) {
 		{
 			name:          "all private kinds - all removed",
 			inputKinds:    []int{30024, 7375, 7376},
-			expectedKinds: []int{},
+			expectedKinds: []int{noKind},
 		},
 		{
 			name:          "no private kinds - unchanged",

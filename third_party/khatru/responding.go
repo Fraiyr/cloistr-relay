@@ -9,13 +9,17 @@ import (
 	"github.com/nbd-wtf/go-nostr/nip45/hyperloglog"
 )
 
-func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGroup, ws *WebSocket, filter nostr.Filter) error {
+// handleRequest changes filter to what the client may see of it (Cloistr: for
+// new events too, which upstream matches with the filter as the client sent it).
+// It calls accepted before it queries, for the caller to listen for new events
+// from then on: one saved while the query runs would otherwise reach nobody.
+func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGroup, ws *WebSocket, filter *nostr.Filter, accepted func()) error {
 	defer eose.Done()
 
 	// overwrite the filter (for example, to eliminate some kinds or
 	// that we know we don't support)
 	for _, ovw := range rl.OverwriteFilter {
-		ovw(ctx, &filter)
+		ovw(ctx, filter)
 	}
 
 	// then check if we'll reject this filter (we apply this after overwriting
@@ -23,10 +27,12 @@ func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGr
 	// that we know we don't support, and then if the end result is an empty
 	// filter we can just reject it)
 	for _, reject := range rl.RejectFilter {
-		if reject, msg := reject(ctx, filter); reject {
+		if reject, msg := reject(ctx, *filter); reject {
 			return errors.New(nostr.NormalizeOKMessage(msg, "blocked"))
 		}
 	}
+
+	accepted()
 
 	// Cloistr: after the checks, or "limit":0 would be a way around them.
 	if filter.LimitZero {
@@ -38,20 +44,31 @@ func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGr
 	// but we might be fetching stuff from multiple places)
 	eose.Add(len(rl.QueryEvents))
 	for _, query := range rl.QueryEvents {
-		ch, err := query(ctx, filter)
+		done, ok := ws.runRead(ctx)
+		if !ok {
+			eose.Done()
+			continue
+		}
+		ch, err := query(ctx, *filter)
 		if err != nil {
 			FailRead(ctx, err)
+			done()
 			eose.Done()
 			continue
 		} else if ch == nil {
+			done()
 			eose.Done()
 			continue
 		}
 
 		go func(ch chan *nostr.Event) {
 			defer eose.Done()
+			defer done()
 			defer rl.closeOnFault(ws)
 			for event := range ch {
+				if rl.hidden(ctx, event) {
+					continue
+				}
 				for _, ovw := range rl.OverwriteResponseEvent {
 					ovw(ctx, event)
 				}

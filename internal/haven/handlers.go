@@ -209,13 +209,7 @@ func (h *Handler) OverwriteFilter() func(context.Context, *nostr.Filter) {
 
 			// Remove private kinds from filter
 			if len(filter.Kinds) > 0 {
-				allowed := make([]int, 0, len(filter.Kinds))
-				for _, kind := range filter.Kinds {
-					if !h.router.privateKinds[kind] {
-						allowed = append(allowed, kind)
-					}
-				}
-				filter.Kinds = allowed
+				filter.Kinds = h.router.publicKinds(filter.Kinds)
 			}
 		}
 	}
@@ -253,6 +247,8 @@ func RegisterHandlers(relay *khatru.Relay, cfg *Config) *Handler {
 
 	// Register filter overwrite handler
 	relay.OverwriteFilter = append(relay.OverwriteFilter, handler.OverwriteFilter())
+	relay.RejectCountFilter = append(relay.RejectCountFilter, handler.RejectFilter(), handler.router.rejectPrivateCount)
+	handler.router.hidePrivateEvents(relay)
 
 	// Register event saved handler for logging
 	relay.OnEventSaved = append(relay.OnEventSaved, handler.OnEventSaved())
@@ -638,13 +634,7 @@ func (h *MultiUserHandler) OverwriteFilter() func(context.Context, *nostr.Filter
 		if len(results) == 0 {
 			// Remove private kinds from filter for non-authenticated users
 			if len(filter.Kinds) > 0 {
-				allowed := make([]int, 0, len(filter.Kinds))
-				for _, kind := range filter.Kinds {
-					if !h.router.privateKinds[kind] {
-						allowed = append(allowed, kind)
-					}
-				}
-				filter.Kinds = allowed
+				filter.Kinds = h.router.publicKinds(filter.Kinds)
 			}
 			return
 		}
@@ -658,13 +648,7 @@ func (h *MultiUserHandler) OverwriteFilter() func(context.Context, *nostr.Filter
 
 		// For queries targeting other users' boxes, remove private kinds
 		if len(filter.Kinds) > 0 {
-			allowed := make([]int, 0, len(filter.Kinds))
-			for _, kind := range filter.Kinds {
-				if !h.router.privateKinds[kind] {
-					allowed = append(allowed, kind)
-				}
-			}
-			filter.Kinds = allowed
+			filter.Kinds = h.router.publicKinds(filter.Kinds)
 		}
 	}
 }
@@ -722,6 +706,8 @@ func RegisterMultiUserHandlers(relay *khatru.Relay, cfg *Config, multiCfg *Multi
 
 	// Register filter overwrite handler
 	relay.OverwriteFilter = append(relay.OverwriteFilter, handler.OverwriteFilter())
+	relay.RejectCountFilter = append(relay.RejectCountFilter, handler.RejectFilter(), handler.router.rejectPrivateCount)
+	handler.router.hidePrivateEvents(relay)
 
 	// Register event saved handler for logging
 	relay.OnEventSaved = append(relay.OnEventSaved, handler.OnEventSaved())

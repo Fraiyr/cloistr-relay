@@ -187,6 +187,7 @@ func newWritePath(t *testing.T, budget time.Duration, checks ...func(context.Con
 	}))
 	r.RejectEvent = append(r.RejectEvent, checks...)
 	storage.WireReplace(r, counted)
+	storage.WireDeletion(r, counted)
 	if budget > 0 {
 		eventbudget.New(budget).Apply(r)
 	}
