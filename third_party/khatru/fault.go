@@ -12,7 +12,6 @@ func (rl *Relay) closeOnFault(ws *WebSocket) {
 		if rl.OnFault != nil {
 			rl.OnFault()
 		}
-		ws.cancel()
-		_ = ws.conn.Close()
+		ws.close()
 	}
 }

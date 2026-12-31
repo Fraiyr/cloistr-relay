@@ -24,8 +24,8 @@ type listener struct {
 }
 
 func (rl *Relay) GetListeningFilters() []nostr.Filter {
-	rl.clientsMutex.Lock()
-	defer rl.clientsMutex.Unlock()
+	rl.clientsMutex.RLock()
+	defer rl.clientsMutex.RUnlock()
 	respfilters := make([]nostr.Filter, len(rl.listeners))
 	for i, l := range rl.listeners {
 		respfilters[i] = l.filter
@@ -44,7 +44,17 @@ func (rl *Relay) addListener(
 ) {
 	rl.clientsMutex.Lock()
 	defer rl.clientsMutex.Unlock()
+	rl.addListenerLocked(ws, id, subrelay, filter, cancel)
+}
 
+// addListenerLocked is addListener for a caller that holds clientsMutex.
+func (rl *Relay) addListenerLocked(
+	ws *WebSocket,
+	id string,
+	subrelay *Relay,
+	filter nostr.Filter,
+	cancel context.CancelCauseFunc,
+) {
 	if specs, ok := rl.clients[ws]; ok /* this will always be true unless client has disconnected very rapidly */ {
 		idx := len(subrelay.listeners)
 		rl.clients[ws] = append(specs, listenerSpec{
@@ -66,7 +76,11 @@ func (rl *Relay) addListener(
 func (rl *Relay) removeListenerId(ws *WebSocket, id string) {
 	rl.clientsMutex.Lock()
 	defer rl.clientsMutex.Unlock()
+	rl.removeListenerIdLocked(ws, id)
+}
 
+// removeListenerIdLocked is removeListenerId for a caller that holds clientsMutex.
+func (rl *Relay) removeListenerIdLocked(ws *WebSocket, id string) {
 	if specs, ok := rl.clients[ws]; ok {
 		// swap delete specs that match this id
 		for s := len(specs) - 1; s >= 0; s-- {
@@ -138,8 +152,7 @@ func (rl *Relay) removeClientAndListeners(ws *WebSocket) {
 // notifyListeners sends event to every listener it matches, and returns how many.
 //
 // Cloistr: adding and removing listeners moves entries about in place, so the
-// matching ones are copied under the lock. Writing to clients happens outside
-// it, or one slow client would hold up every connection.
+// matching ones are copied under the lock. writeLive never waits for a client.
 func (rl *Relay) notifyListeners(event *nostr.Event) int {
 	count := 0
 listenersloop:
@@ -149,15 +162,16 @@ listenersloop:
 				continue listenersloop
 			}
 		}
-		listener.ws.WriteJSON(nostr.EventEnvelope{SubscriptionID: &listener.id, Event: *event})
-		count++
+		if listener.ws.writeLive(nostr.EventEnvelope{SubscriptionID: &listener.id, Event: *event}) {
+			count++
+		}
 	}
 	return count
 }
 
 func (rl *Relay) matchingListeners(event *nostr.Event) []listener {
-	rl.clientsMutex.Lock()
-	defer rl.clientsMutex.Unlock()
+	rl.clientsMutex.RLock()
+	defer rl.clientsMutex.RUnlock()
 	var matching []listener
 	for _, listener := range rl.listeners {
 		if listener.filter.Matches(event) {

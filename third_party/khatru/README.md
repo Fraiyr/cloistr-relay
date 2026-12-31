@@ -22,9 +22,19 @@ the EOSE or the count, so the change has to be in here.
 - `adding.go`: a `d` tag without a value counts as empty.
 - `fault.go`: a fault while serving a connection closes that connection and
   calls the `OnFault` hook.
-- `websocket.go`: every write has a deadline, `WriteWait`, now 5 s; upstream
-  never uses it. A failed write closes the connection.
+- `outgoing.go` (ours): one writer per connection with bounded queues, so that
+  nobody waits for a slow client. Every write has a deadline, `WriteWait`, now
+  5 s; upstream never uses it. A failed write closes the connection, and
+  `OnClientDropped` is told why.
+- `responding.go`: `"limit":0` no longer skips `RejectFilter`.
+- `relay.go`: `MaxReads` and `MaxFilters`.
 - `listener.go`: listeners are read under the lock that guards them.
+- `handlers.go`, `listener.go`, `websocket.go`: a cancelled REQ says nothing
+  more. Upstream still sends its EOSE, and a client that has reused the name
+  takes it for the new REQ's. REQ and CLOSE now take effect in the order they
+  were sent, and a REQ replaces an open one of the same name (NIP-01). A REQ
+  that is refused or fails leaves no listener behind, and a name has at most 64
+  characters (NIP-01).
 - `negentropy.go`: a failed NIP-77 read is an error, not an empty set.
 
 The exact copy is its own commit, de43d1b9, so
@@ -34,6 +44,7 @@ The exact copy is its own commit, de43d1b9, so
 
 Raising the version in the root `go.mod` does nothing by itself. Copy the new
 version's files over these, apply the changes above again, and run
-`go test ./internal/relay ./internal/storage`: those tests fail on plain khatru.
+`go test ./internal/relay ./internal/storage`, and `go test ./...` in here: those
+tests fail on plain khatru. CI runs them.
 
 Known upstream: `go test -race` fails here, with or without our changes.
