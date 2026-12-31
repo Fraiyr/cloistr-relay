@@ -34,6 +34,8 @@ For quick start and essential info, see [CLAUDE.md](../CLAUDE.md).
 | `RATE_LIMIT_EVENTS_PER_SEC` | 10 | Events per second per IP |
 | `RATE_LIMIT_FILTERS_PER_SEC` | 20 | Queries per second per IP |
 | `RATE_LIMIT_CONNECTIONS_PER_SEC` | 5 | Connections per second per IP |
+| `MAX_CONNECTIONS_PER_IP` | 200 | Open connections per IP and pod, an IPv6 /64 counting as one (0 = no limit) |
+| `MAX_CONNECTIONS_EXEMPT` | private ranges | Addresses and ranges without that limit, comma-separated |
 | `RATE_LIMIT_EXEMPT_KINDS` | - | Comma-separated kinds exempt from rate limiting |
 | `RATE_LIMIT_EXEMPT_PUBKEYS` | - | Comma-separated pubkeys exempt from all rate limiting |
 | `RATE_LIMIT_DISTRIBUTED` | false | Use Dragonfly for distributed rate limiting |

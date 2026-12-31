@@ -43,6 +43,7 @@ func NewRelay() *Relay {
 		WriteWait:       5 * time.Second,
 		MaxReads:        512,
 		MaxRunningReads: 4,
+		GoodbyeSpread:   3 * time.Second,
 		MaxFilters:      100,
 		PongWait:        60 * time.Second,
 		PingPeriod:      30 * time.Second,
@@ -129,6 +130,7 @@ type Relay struct {
 	// websocket options
 	MaxReads        int           // Cloistr: open REQs per connection.
 	MaxRunningReads int           // Cloistr: of a connection, from the store; see runRead.
+	GoodbyeSpread   time.Duration // Cloistr: how long SayGoodbye takes over closing all connections.
 	MaxFilters      int           // Cloistr: filters per REQ.
 	WriteWait       time.Duration // Time allowed to write a message to the peer.
 	PongWait        time.Duration // Time allowed to read the next pong message from the peer.

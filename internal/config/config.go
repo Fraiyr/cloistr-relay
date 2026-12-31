@@ -59,6 +59,8 @@ type Config struct {
 	RateLimitEventsPerSec      int      // Events per second per IP (0 = disabled)
 	RateLimitFiltersPerSec     int      // Filter queries per second per IP (0 = disabled)
 	RateLimitConnectionsPerSec int      // New connections per second per IP (0 = disabled)
+	MaxConnectionsPerIP        int      // Open connections per IP and pod (0 = no limit)
+	MaxConnectionsExempt       []string // Addresses and ranges without that limit
 	RateLimitDistributed       bool     // Use distributed rate limiting via Redis/Dragonfly
 	RateLimitExemptKinds       []int    // Kinds exempt from event rate limiting (e.g., 24133 for NIP-46)
 	RateLimitExemptPubkeys     []string // Pubkeys exempt from all rate limiting
@@ -223,6 +225,10 @@ func Load() (*Config, error) {
 		WoTCollabRateLimit:         20,
 		RateLimitFiltersPerSec:     20,  // 20 queries/sec per IP
 		RateLimitConnectionsPerSec: 5,   // 5 connections/sec per IP
+		MaxConnectionsPerIP:        200,
+		// Private addresses: in-house clients that share one, and everybody if a
+		// proxy in front does not set X-Real-IP.
+		MaxConnectionsExempt: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "fc00::/7", "::1"},
 		FilterMaxAuthors:           100, // Per-filter author cap
 		FilterMaxIDs:               500, // Per-filter ID cap
 		FilterMaxKinds:             150, // Per-filter kind cap (live traffic peaks at 75-127 kinds)
@@ -349,6 +355,13 @@ func Load() (*Config, error) {
 		if v, err := strconv.Atoi(connsPerSec); err == nil {
 			cfg.RateLimitConnectionsPerSec = v
 		}
+	}
+
+	if v, err := strconv.Atoi(os.Getenv("MAX_CONNECTIONS_PER_IP")); err == nil && v >= 0 {
+		cfg.MaxConnectionsPerIP = v
+	}
+	if exempt, ok := os.LookupEnv("MAX_CONNECTIONS_EXEMPT"); ok {
+		cfg.MaxConnectionsExempt = parseCommaSeparated(exempt)
 	}
 
 	if distributed := os.Getenv("RATE_LIMIT_DISTRIBUTED"); distributed == "true" || distributed == "1" {

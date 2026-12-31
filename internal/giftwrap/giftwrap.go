@@ -31,6 +31,7 @@ package giftwrap
 import (
 	"context"
 	"log"
+	"slices"
 
 	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
@@ -185,6 +186,26 @@ func getRecipient(event *nostr.Event) string {
 	return "unknown"
 }
 
+// rejectCount refuses to count gift wraps for anyone but their recipient. A
+// filter without kinds counts them too.
+func rejectCount(ctx context.Context, filter nostr.Filter) (bool, string) {
+	return refuseCount(khatru.GetAuthed(ctx), filter)
+}
+
+func refuseCount(reader string, filter nostr.Filter) (bool, string) {
+	if len(filter.Kinds) > 0 && !slices.Contains(filter.Kinds, KindGiftWrap) {
+		return false, ""
+	}
+	if reader == "" {
+		return true, "auth-required: authentication required to count gift wrap events"
+	}
+	to := filter.Tags["p"]
+	if len(to) == 0 || slices.ContainsFunc(to, func(p string) bool { return p != reader }) {
+		return true, "restricted: name the kinds to count, or only yourself in #p to count gift wraps"
+	}
+	return false, ""
+}
+
 // notFor says whether evt is a gift wrap that is not addressed to reader.
 func notFor(reader string, evt *nostr.Event) bool {
 	return evt.Kind == KindGiftWrap && (reader == "" || evt.Tags.FindWithValue("p", reader) == nil)
@@ -206,6 +227,8 @@ func RegisterHandlers(relay *khatru.Relay, cfg *Config) *Handler {
 
 		// Overwrite gift wrap filters to enforce recipient matching
 		relay.OverwriteFilter = append(relay.OverwriteFilter, handler.OverwriteGiftWrapFilter())
+
+		relay.RejectCountFilter = append(relay.RejectCountFilter, rejectCount)
 
 		// Both look at the kinds a filter names. One that names none asks for
 		// gift wraps too, so the events themselves are checked as well.

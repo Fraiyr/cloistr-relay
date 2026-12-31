@@ -31,7 +31,8 @@ the EOSE or the count, so the change has to be in here.
 - `responding.go`: new events are matched with the filter as `OverwriteFilter`
   left it; upstream uses the client's own.
 - `relay.go`: the `HideEvent` hook, for stored events a client may not see.
-- `goodbye.go` (ours): `SayGoodbye`, for before the process stops.
+- `goodbye.go` (ours): `SayGoodbye`, for before the process stops, spread over
+  `GoodbyeSpread`, 3 s.
 - `listener.go`: listeners are read under the lock that guards them.
 - `handlers.go`, `listener.go`, `websocket.go`: a cancelled REQ says nothing
   more. Upstream still sends its EOSE, and a client that has reused the name

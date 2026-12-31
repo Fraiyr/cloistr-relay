@@ -30,11 +30,20 @@ func (rl *Relay) SayGoodbye(ctx context.Context) {
 
 	goodbye := websocket.FormatCloseMessage(websocket.CloseGoingAway, "restarting, please reconnect")
 	var said sync.WaitGroup
-	for _, ws := range open {
+	for i, ws := range open {
 		said.Add(1)
+		// Spread out, or all of them connect to the next pod in one moment.
+		wait := rl.GoodbyeSpread * time.Duration(i) / time.Duration(len(open))
 		go func() {
 			defer said.Done()
 			defer ws.close()
+			select {
+			case <-time.After(wait):
+			case <-ws.Context.Done():
+				return
+			case <-ctx.Done():
+				return
+			}
 			select {
 			case ws.answers <- outgoing{kind: websocket.CloseMessage, raw: goodbye}:
 			case <-ws.Context.Done():

@@ -90,6 +90,15 @@ func RegisterHandlers(relay *khatru.Relay, cfg *config.Config, useDistributedRat
 		log.Printf("Rate limit (in-memory): %d connections/sec per IP", cfg.RateLimitConnectionsPerSec)
 	}
 
+	if cfg.MaxConnectionsPerIP > 0 {
+		limit, err := ratelimit.NewOpenLimit(cfg.MaxConnectionsPerIP, cfg.MaxConnectionsExempt)
+		if err != nil {
+			log.Fatalf("MAX_CONNECTIONS_EXEMPT: %v", err)
+		}
+		limit.Register(relay)
+		log.Printf("Open connections: at most %d per IP (exempt: %v)", cfg.MaxConnectionsPerIP, cfg.MaxConnectionsExempt)
+	}
+
 	// Log connections
 	relay.OnConnect = append(relay.OnConnect, func(ctx context.Context) {
 		log.Printf("Client connected")

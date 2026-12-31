@@ -18,6 +18,7 @@ func TestGoodbye(t *testing.T) {
 	saving, save := make(chan struct{}), make(chan struct{})
 	rl, dial := writeDeadlineRelay(t, func(rl *khatru.Relay) {
 		rl.WriteWait = time.Hour
+		rl.GoodbyeSpread = 100 * time.Millisecond
 		rl.StoreEvent = append(rl.StoreEvent, func(context.Context, *nostr.Event) error {
 			close(saving)
 			<-save
@@ -61,5 +62,39 @@ func TestGoodbye(t *testing.T) {
 	case <-stopped:
 	case <-time.After(5 * time.Second):
 		t.Fatal("still not stopped")
+	}
+}
+
+func TestGoodbyesAreSpreadOut(t *testing.T) {
+	rl, dial := writeDeadlineRelay(t, func(rl *khatru.Relay) {
+		if rl.GoodbyeSpread != 3*time.Second {
+			t.Errorf("spread over %v, want 3s", rl.GoodbyeSpread)
+		}
+		rl.GoodbyeSpread = time.Second
+	})
+	const clients = 10
+	closed := make(chan time.Time, clients)
+	for range clients {
+		c := dial()
+		if got := answerTo(t, c, `["REQ","s",{"kinds":[1]}]`); got != `["EOSE","s"]` {
+			t.Fatal(got)
+		}
+		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		go func() {
+			_, _, _ = c.ReadMessage()
+			closed <- time.Now()
+		}()
+	}
+	waitForListeners(t, rl, clients)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rl.SayGoodbye(ctx)
+	first := <-closed
+	var last time.Time
+	for range clients - 1 {
+		last = <-closed
+	}
+	if took := last.Sub(first); took < 500*time.Millisecond {
+		t.Errorf("all closed within %v", took)
 	}
 }
