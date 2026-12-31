@@ -3,11 +3,14 @@ package storage_test
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/fasthttp/websocket"
 	"github.com/fiatjaf/eventstore/postgresql"
+	"github.com/fiatjaf/khatru"
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 	"github.com/nbd-wtf/go-nostr"
@@ -113,4 +116,54 @@ func TestALongReadKeepsItsLimit(t *testing.T) {
 
 func batchBackend(w *writePath) *postgresql.PostgresBackend {
 	return &postgresql.PostgresBackend{DB: sqlx.NewDb(w.admin, "postgres"), QueryLimit: 100, QueryIDsLimit: 5, QueryAuthorsLimit: 5, QueryKindsLimit: 5, QueryTagsLimit: 5}
+}
+
+// With a pool of two connections, a client that opens 25 long reads and takes
+// nothing leaves both free: another client is answered, and a save goes through.
+func TestASlowClientLeavesThePoolFree(t *testing.T) {
+	w := newWritePath(t, 0)
+	for i := range 60 {
+		if _, err := w.admin.Exec(`INSERT INTO event (id, pubkey, created_at, kind, tags, content, sig) VALUES ($1, 'pk', $2, 1, '[]', $3, 'sig')`,
+			fmt.Sprintf("%064x", i), 1000+i, strings.Repeat("x", 300_000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.admin.SetMaxOpenConns(2)
+	rl := khatru.NewRelay()
+	rl.WriteWait = time.Hour // the slow client is not cut off, so it holds what it can
+	rl.QueryEvents = append(rl.QueryEvents, storage.NewReader(batchBackend(w)).QueryEvents)
+	srv := httptest.NewServer(rl)
+	t.Cleanup(srv.Close)
+	dial := func() *websocket.Conn {
+		c, _, err := websocket.DefaultDialer.Dial("ws://"+srv.Listener.Addr().String(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		return c
+	}
+	slow := dial()
+	for i := range 25 {
+		if err := slow.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf(`["REQ","s%d",{"kinds":[1]}]`, i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(2 * time.Second) // until its reads stand still
+
+	other := dial()
+	if err := other.WriteMessage(websocket.TextMessage, []byte(`["REQ","o",{"kinds":[2]}]`)); err != nil {
+		t.Fatal(err)
+	}
+	_ = other.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, got, err := other.ReadMessage(); err != nil || !strings.Contains(string(got), "EOSE") {
+		t.Errorf("another client: %s %v", got, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := w.admin.ExecContext(ctx, `INSERT INTO event (id, pubkey, created_at, kind, tags, content, sig) VALUES ('new', 'pk', 1, 2, '[]', '', 'sig')`); err != nil {
+		t.Errorf("a save: %v", err)
+	}
+	if n := w.admin.Stats().InUse; n != 0 {
+		t.Errorf("%d connections still in use", n)
+	}
 }
