@@ -13,13 +13,18 @@ package khatru
 import (
 	"errors"
 	"net"
+	"sync"
 	"time"
+
+	"github.com/nbd-wtf/go-nostr"
 )
 
 const (
 	maxAnswersWaiting = 16
+	maxAnswerBytes    = 1 << 20 // of those, or one answer that is larger
 	// An event waits here as a reference, shared by all connections it goes to.
-	maxLiveWaiting = 1024
+	maxLiveWaiting = 256
+	maxLiveBytes   = 8 << 20
 )
 
 var errConnectionClosed = errors.New("connection closed")
@@ -29,11 +34,65 @@ type outgoing struct {
 	json any
 	kind int
 	raw  []byte
+	size int // of the event in it, roughly
+}
+
+func sizeOf(v any) int {
+	env, ok := v.(nostr.EventEnvelope)
+	if !ok {
+		return 0
+	}
+	size := len(env.Content)
+	for _, tag := range env.Tags {
+		for _, value := range tag {
+			size += len(value)
+		}
+	}
+	return size
+}
+
+// room is how many bytes of answers wait, for whoever wants to add to them.
+type room struct {
+	sync.Mutex
+	taken int
+	freed chan struct{} // closed when some are written; nil if nobody waits
+}
+
+// take waits until size bytes fit, or nothing else is there. False: done first.
+func (r *room) take(size int, done <-chan struct{}) bool {
+	for {
+		r.Lock()
+		if size == 0 || r.taken == 0 || r.taken+size <= maxAnswerBytes {
+			r.taken += size
+			r.Unlock()
+			return true
+		}
+		if r.freed == nil {
+			r.freed = make(chan struct{})
+		}
+		freed := r.freed
+		r.Unlock()
+		select {
+		case <-freed:
+		case <-done:
+			return false
+		}
+	}
+}
+
+func (r *room) free(size int) {
+	r.Lock()
+	defer r.Unlock()
+	r.taken -= size
+	if r.freed != nil && size > 0 {
+		close(r.freed)
+		r.freed = nil
+	}
 }
 
 // WriteJSON queues v for the client, waiting for room. An error means that the
 // connection is closed; nil does not mean that v has been written.
-func (ws *WebSocket) WriteJSON(v any) error { return ws.answer(outgoing{json: v}) }
+func (ws *WebSocket) WriteJSON(v any) error { return ws.answer(outgoing{json: v, size: sizeOf(v)}) }
 
 // WriteMessage is WriteJSON for a message that is ready to send.
 func (ws *WebSocket) WriteMessage(kind int, raw []byte) error {
@@ -41,7 +100,7 @@ func (ws *WebSocket) WriteMessage(kind int, raw []byte) error {
 }
 
 func (ws *WebSocket) answer(m outgoing) error {
-	if ws.Context.Err() != nil {
+	if ws.Context.Err() != nil || !ws.answerRoom.take(m.size, ws.Context.Done()) {
 		return errConnectionClosed
 	}
 	select {
@@ -58,8 +117,13 @@ func (ws *WebSocket) writeLive(v any) bool {
 	if ws.Context.Err() != nil {
 		return false
 	}
+	m := outgoing{json: v, size: sizeOf(v)}
+	if ws.liveBytes.Add(int64(m.size)) > maxLiveBytes {
+		ws.drop(DroppedBehind)
+		return false
+	}
 	select {
-	case ws.live <- outgoing{json: v}:
+	case ws.live <- m:
 		return true
 	default:
 		ws.drop(DroppedBehind)
@@ -73,11 +137,13 @@ func (ws *WebSocket) writeQueued() {
 	defer ws.close()
 	for {
 		var m outgoing
+		var live bool
 		select {
 		case <-ws.Context.Done():
 			return
 		case m = <-ws.answers:
 		case m = <-ws.live:
+			live = true
 		}
 		if err := ws.conn.SetWriteDeadline(time.Now().Add(ws.writeWait)); err != nil {
 			return
@@ -98,6 +164,11 @@ func (ws *WebSocket) writeQueued() {
 			}
 			return
 		}
+		if live {
+			ws.liveBytes.Add(-int64(m.size))
+		} else {
+			ws.answerRoom.free(m.size)
+		}
 	}
 }
 
@@ -105,7 +176,7 @@ func (ws *WebSocket) writeQueued() {
 const (
 	DroppedTimeout = "timeout" // a write took longer than WriteWait
 	DroppedError   = "error"   // a write failed at once: mostly a client that has just gone
-	DroppedBehind  = "behind"  // more live events were waiting than maxLiveWaiting
+	DroppedBehind  = "behind"  // more live events were waiting than may
 )
 
 // drop closes the connection and reports why, once, unless it was closed before.

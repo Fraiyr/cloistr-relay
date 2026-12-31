@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fasthttp/websocket"
@@ -19,6 +20,10 @@ type WebSocket struct {
 	writeWait time.Duration // the relay's WriteWait
 	onDropped func(string)  // the relay's OnClientDropped
 	dropOnce  sync.Once
+
+	answerRoom room
+	liveBytes  atomic.Int64
+	reading    chan struct{} // holds one for each running read; see runRead
 
 	// original request
 	Request *http.Request

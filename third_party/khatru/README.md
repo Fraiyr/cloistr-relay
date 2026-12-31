@@ -27,7 +27,10 @@ the EOSE or the count, so the change has to be in here.
   5 s; upstream never uses it. A failed write closes the connection, and
   `OnClientDropped` is told why.
 - `responding.go`: `"limit":0` no longer skips `RejectFilter`.
-- `relay.go`: `MaxReads` and `MaxFilters`.
+- `relay.go`: `MaxReads`, `MaxRunningReads` and `MaxFilters`.
+- `responding.go`: new events are matched with the filter as `OverwriteFilter`
+  left it; upstream uses the client's own.
+- `relay.go`: the `HideEvent` hook, for stored events a client may not see.
 - `listener.go`: listeners are read under the lock that guards them.
 - `handlers.go`, `listener.go`, `websocket.go`: a cancelled REQ says nothing
   more. Upstream still sends its EOSE, and a client that has reused the name
