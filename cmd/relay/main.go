@@ -344,7 +344,8 @@ func main() {
 			afterReplace = append(afterReplace, eventPubSub.CreateStoreEventHook())
 		}
 		storage.WireReplace(r, db.DB.DB, afterReplace...)
-		log.Println("Replaceable events: single-transaction replace")
+		storage.WireDeletion(r, db.DB.DB, afterReplace...)
+		log.Println("Replaceable events and deletions: one transaction each")
 	}
 
 	// Initialize NIP-86 management store early so it can be passed to the
@@ -751,6 +752,7 @@ func main() {
 			groupsRelayPubkey, _ = nostr.GetPublicKey(cfg.GroupsSecretKey)
 		}
 		r.RejectEvent = append(r.RejectEvent, groups.RejectExternalMetadata(groupsRelayPubkey, db))
+		r.OverwriteDeletionOutcome = append(r.OverwriteDeletionOutcome, groups.KeepHandOver)
 	}
 
 	// Initialize NIP-29 relay-based groups using relay29 (if enabled)

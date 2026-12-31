@@ -25,6 +25,10 @@ type EventQuerier interface {
 	QueryEvents(context.Context, nostr.Filter) (chan *nostr.Event, error)
 }
 
+// hexPubkey is what a hand-over must name. Older versions of Space published
+// what was typed, an npub included.
+var hexPubkey = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 // maxTransferDepth bounds the transfer chain walk. Matches the Space client's
 // MAX_TRANSFER_DEPTH (ownership.ts). A real chain will never approach this;
 // the limit exists to cap adversarial event crafting.
@@ -42,6 +46,7 @@ var memberWritePermissions = map[string]bool{
 //  2. Querying the store for kind 39000 events on that d-tag.
 //  3. Walking the transfer chain: each owner's latest 39000 may carry a
 //     ["transfer-to", successorPubkey] tag, which moves ownership forward.
+//     See walkTransferChain.
 //
 // For new-format d-tags ({slug}-{16-hex-prefix}-{8-hex-random}), the genesis
 // owner is identified by prefix match. For legacy d-tags (no embedded prefix),
@@ -51,12 +56,19 @@ var memberWritePermissions = map[string]bool{
 // with no kind 39000 events in the store.
 // Returns the resolved owner pubkey on success.
 func ResolveOwner(ctx context.Context, q EventQuerier, dTag string) (string, error) {
+	owner, _, err := resolveOwnerSince(ctx, q, dTag)
+	return owner, err
+}
+
+// resolveOwnerSince is ResolveOwner, and the created_at of the hand-over that
+// last made them the owner: notTransferred for one who never got it from anybody.
+func resolveOwnerSince(ctx context.Context, q EventQuerier, dTag string) (string, nostr.Timestamp, error) {
 	match := ownerPattern.FindStringSubmatch(dTag)
 
 	// Fetch all kind 39000 events for this d-tag.
 	events, err := queryGroupEvents(ctx, q, KindGroupMetadata, dTag)
 	if err != nil {
-		return "", err
+		return "", notTransferred, err
 	}
 
 	if match != nil {
@@ -78,42 +90,78 @@ func ResolveOwner(ctx context.Context, q EventQuerier, dTag string) (string, err
 			// matching that prefix (the genesis case, before any 39000 is stored).
 			// Return the prefix as a partial match signal: callers compare it
 			// against the event author's prefix.
-			return "prefix:" + prefix, nil
+			return "prefix:" + prefix, notTransferred, nil
 		}
 
-		return walkTransferChain(events, currentOwner), nil
+		owner, since := walkTransferChain(events, currentOwner)
+		return owner, since, nil
 	}
 
 	// Legacy d-tag: no embedded pubkey prefix. Derive the genesis owner from
 	// the earliest kind 39000 event in the store.
 	if len(events) == 0 {
-		return "", nil // no ownership data available
+		return "", notTransferred, nil // no ownership data available
 	}
 
 	genesis := earliestEvent(events)
-	return walkTransferChain(events, genesis.PubKey), nil
+	owner, since := walkTransferChain(events, genesis.PubKey)
+	return owner, since, nil
 }
 
-// walkTransferChain follows transfer-to tags from currentOwner through the
-// event list, returning the final owner pubkey.
-func walkTransferChain(events []*nostr.Event, currentOwner string) string {
-	visited := map[string]bool{currentOwner: true}
+// notTransferred is before every created_at.
+const notTransferred nostr.Timestamp = -1
+
+// walkTransferChain follows transfer-to tags from the creator, returning the
+// current owner and when they became it.
+//
+// Each step is the latest event of whoever owns the group at that point, and
+// only if it is dated after they came to own it. So a group can be handed back,
+// or twice to the same person, without an old step being followed again. Every
+// step is later than the last, which makes a cycle impossible. The same rule as
+// walkOwnership in Space's ownership.ts.
+func walkTransferChain(events []*nostr.Event, creator string) (owner string, since nostr.Timestamp) {
+	owner, since = creator, notTransferred
 	for depth := 0; depth < maxTransferDepth; depth++ {
-		latest := latestEventFrom(events, currentOwner)
+		latest := latestEventFrom(events, owner, since)
 		if latest == nil {
 			break
 		}
 		successor := getTagValue(latest, "transfer-to")
-		if successor == "" {
+		// What names no key, or themselves, leaves the group with its owner.
+		if successor == owner || !hexPubkey.MatchString(successor) {
 			break
 		}
-		if visited[successor] {
-			break // cycle
-		}
-		visited[successor] = true
-		currentOwner = successor
+		owner, since = successor, latest.CreatedAt
 	}
-	return currentOwner
+	// One 39000 is kept per person. Once an owner who got the group back edits
+	// it, their own hand-over is gone and the walk ends with them at once. The
+	// hand-over back is still there, and says since when.
+	for _, evt := range events {
+		if evt.PubKey != owner && evt.CreatedAt > since && getTagValue(evt, "transfer-to") == owner {
+			since = evt.CreatedAt
+		}
+	}
+	return owner, since
+}
+
+// IsHandOver says whether evt hands a group to somebody else. Whoever deletes
+// the one they signed would be the owner again, so it is kept.
+func IsHandOver(evt *nostr.Event) bool {
+	successor := getTagValue(evt, "transfer-to")
+	return evt.Kind == KindGroupMetadata && successor != evt.PubKey && hexPubkey.MatchString(successor)
+}
+
+// KeepHandOver is khatru's OverwriteDeletionOutcome, for a relay without
+// storage.WireDeletion. The hook takes the place of khatru's own check that the
+// author asks, so it has to make that too.
+func KeepHandOver(_ context.Context, target, deletion *nostr.Event) (accept bool, msg string) {
+	if target.PubKey != deletion.PubKey {
+		return false, "you are not the author of this event"
+	}
+	if IsHandOver(target) {
+		return false, "a group that was handed over stays so"
+	}
+	return true, ""
 }
 
 // earliestEvent returns the event with the lowest created_at timestamp.
@@ -139,10 +187,11 @@ func earliestEvent(events []*nostr.Event) *nostr.Event {
 // Rules (matching Space's trustedWriters.ts):
 //   - 39000 (group metadata), 39001 (admin list): current owner only.
 //   - 39002 (member list): current owner, or a delegated admin whose
-//     add-user or remove-user permission appears in the latest owner-signed 39001.
+//     add-user or remove-user permission appears in the latest 39001 the owner
+//     signed since they became the owner.
 //   - 39003-39009: current owner only (conservative default).
 func IsAuthorizedMetadataWriter(ctx context.Context, q EventQuerier, dTag string, kind int, pubkey string) (bool, error) {
-	owner, err := ResolveOwner(ctx, q, dTag)
+	owner, since, err := resolveOwnerSince(ctx, q, dTag)
 	if err != nil {
 		return false, err
 	}
@@ -169,22 +218,23 @@ func IsAuthorizedMetadataWriter(ctx context.Context, q EventQuerier, dTag string
 
 	// For kind 39002, check delegated admin permissions.
 	if kind == KindGroupMembers {
-		return isDelegatedMemberWriter(ctx, q, dTag, pubkey, owner)
+		return isDelegatedMemberWriter(ctx, q, dTag, pubkey, owner, since)
 	}
 
 	return false, nil
 }
 
 // isDelegatedMemberWriter checks whether pubkey has add-user or remove-user
-// permission in the latest owner-signed kind 39001 for this group.
-func isDelegatedMemberWriter(ctx context.Context, q EventQuerier, dTag string, pubkey string, owner string) (bool, error) {
+// permission in the latest kind 39001 the owner signed for this group after
+// since. One from an earlier time as the owner does not count: whoever had the
+// group in between may have removed that admin.
+func isDelegatedMemberWriter(ctx context.Context, q EventQuerier, dTag string, pubkey string, owner string, since nostr.Timestamp) (bool, error) {
 	events, err := queryGroupEvents(ctx, q, KindGroupAdmins, dTag)
 	if err != nil {
 		return false, err
 	}
 
-	// Find the latest 39001 signed by the current owner.
-	adminEvent := latestEventFrom(events, owner)
+	adminEvent := latestEventFrom(events, owner, since)
 	if adminEvent == nil {
 		return false, nil // no admin list from the owner
 	}
@@ -233,13 +283,13 @@ func queryGroupEvents(ctx context.Context, q EventQuerier, kind int, dTag string
 	return events, nil
 }
 
-// latestEventFrom returns the most recent event signed by pubkey, using
-// created_at descending and event ID as a deterministic tiebreak (matching
+// latestEventFrom returns the most recent event signed by pubkey and dated later
+// than after, using created_at descending and event ID as a deterministic tiebreak (matching
 // Space's ownership.ts).
-func latestEventFrom(events []*nostr.Event, pubkey string) *nostr.Event {
+func latestEventFrom(events []*nostr.Event, pubkey string, after nostr.Timestamp) *nostr.Event {
 	var candidates []*nostr.Event
 	for _, evt := range events {
-		if evt.PubKey == pubkey {
+		if evt.PubKey == pubkey && evt.CreatedAt > after {
 			candidates = append(candidates, evt)
 		}
 	}
