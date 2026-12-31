@@ -43,9 +43,10 @@ func sizeOf(v any) int {
 		return 0
 	}
 	size := len(env.Content)
-	for _, tag := range env.Tags {
+	for _, tag := range env.Tags { // some 24 bytes each, and for each value
+		size += 24
 		for _, value := range tag {
-			size += len(value)
+			size += 24 + len(value)
 		}
 	}
 	return size
