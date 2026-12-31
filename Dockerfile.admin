@@ -11,9 +11,13 @@ COPY cmd/ cmd/
 COPY internal/ internal/
 COPY web/ web/
 
-RUN go mod tidy
-
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o admin ./cmd/admin
+# The CI builder (kaniko) stores what every RUN leaves behind, also in stages
+# that are thrown away. So the Go build cache and the downloaded modules are
+# deleted in the same RUN.
+RUN export GOCACHE=/tmp/go-build && \
+    go mod tidy && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o admin ./cmd/admin && \
+    rm -rf "$GOCACHE" "$(go env GOMODCACHE)"
 
 # Runtime stage
 FROM alpine:latest

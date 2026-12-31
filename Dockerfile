@@ -13,15 +13,18 @@ COPY cmd/ cmd/
 COPY internal/ internal/
 COPY web/ web/
 
-# Download dependencies and generate go.sum
-RUN go mod tidy
-
 ARG VERSION=dev
 
-# Build the binary
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+# Download dependencies, generate go.sum and build the binary.
+# The CI builder (kaniko) stores what every RUN leaves behind, also in stages
+# that are thrown away. So the Go build cache and the downloaded modules are
+# deleted in the same RUN.
+RUN export GOCACHE=/tmp/go-build && \
+    go mod tidy && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
     -ldflags "-X git.aegis-hq.xyz/coldforge/cloistr-relay/internal/relay.Version=${VERSION}" \
-    -o relay ./cmd/relay
+    -o relay ./cmd/relay && \
+    rm -rf "$GOCACHE" "$(go env GOMODCACHE)"
 
 # Test stage (unit tests only - integration tests run externally)
 FROM golang:1.27-alpine AS test
