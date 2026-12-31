@@ -74,7 +74,7 @@ func TestALongReadHoldsNoConnection(t *testing.T) {
 func TestABatchCountsUncompressedTags(t *testing.T) {
 	w := newWritePath(t, 0)
 	for i := range 20 {
-		if _, err := w.admin.Exec(`INSERT INTO event (id, pubkey, created_at, kind, tags, content, sig) VALUES ($1, 'pk', $2, 1, jsonb_build_array(jsonb_build_array('t', repeat('x', 400000))), '', 'sig')`,
+		if _, err := w.admin.Exec(`INSERT INTO event (id, pubkey, created_at, kind, tags, content, sig) VALUES ($1, 'pk', $2, 1, jsonb_build_array(jsonb_build_array('title', repeat('x', 400000))), '', 'sig')`,
 			fmt.Sprintf("%064x", i), 1000+i); err != nil {
 			t.Fatal(err)
 		}
