@@ -96,6 +96,7 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 // readBatch reads the first events matching filter that are not in skip, up to
 // batchBytes but at least one. more says that others follow.
 func (r *Reader) readBatch(ctx context.Context, filter nostr.Filter, skip []string) (batch []*nostr.Event, more bool, err error) {
+	limit := filter.Limit
 	filter.Limit += len(skip)
 	query, args, err := r.build(ctx, filter)
 	if errors.Is(err, postgresql.EmptyTagSet) { // one of no values: nothing matches
@@ -105,12 +106,13 @@ func (r *Reader) readBatch(ctx context.Context, filter nostr.Filter, skip []stri
 		return nil, false, err
 	}
 	// The database cuts the batch: what is left unread at the end of a query
-	// comes over the connection all the same.
+	// comes over the connection all the same. pg_column_size would do for tags
+	// only if they were not stored compressed.
 	n := len(args)
 	query = fmt.Sprintf(`SELECT id, pubkey, created_at, kind, tags, content, sig, total FROM (
 			SELECT q.*, count(*) OVER () AS total,
 				row_number() OVER newest AS place,
-				sum(octet_length(content) + pg_column_size(tags)) OVER newest AS size
+				sum(octet_length(content) + octet_length(tags::text)) OVER newest AS size
 			FROM (%s) q WHERE NOT (id = ANY($%d::text[]))
 			WINDOW newest AS (ORDER BY created_at DESC, id ROWS UNBOUNDED PRECEDING)
 		) sized WHERE place = 1 OR size <= $%d ORDER BY place`, query, n+1, n+2)
@@ -138,6 +140,10 @@ func (r *Reader) readBatch(ctx context.Context, filter nostr.Filter, skip []stri
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, fmt.Errorf("read events: %w", err)
+	}
+	// More than limit come if some of skip have been deleted meanwhile.
+	if len(batch) >= limit {
+		return batch[:limit], false, nil
 	}
 	return batch, len(batch) < total, nil
 }

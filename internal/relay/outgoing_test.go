@@ -255,3 +255,24 @@ func TestNewEventsFollowTheNarrowedFilter(t *testing.T) {
 		t.Errorf("first came %s %v", got, err)
 	}
 }
+
+// An event saved while a REQ's query runs is a new one for it.
+func TestAnEventDuringTheQueryArrives(t *testing.T) {
+	_, dial := writeDeadlineRelay(t, func(rl *khatru.Relay) {
+		rl.QueryEvents = append(rl.QueryEvents, func(context.Context, nostr.Filter) (chan *nostr.Event, error) {
+			rl.BroadcastEvent(&nostr.Event{Kind: 1, Content: "meanwhile", Tags: nostr.Tags{}})
+			ch := make(chan *nostr.Event)
+			close(ch)
+			return ch, nil
+		})
+	})
+	c := dial()
+	got := answerTo(t, c, `["REQ","s",{"kinds":[1]}]`)
+	if !strings.Contains(got, "meanwhile") {
+		_, second, _ := c.ReadMessage()
+		got += string(second)
+	}
+	if !strings.Contains(got, "meanwhile") {
+		t.Errorf("got %s", got)
+	}
+}

@@ -11,7 +11,9 @@ import (
 
 // handleRequest changes filter to what the client may see of it (Cloistr: for
 // new events too, which upstream matches with the filter as the client sent it).
-func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGroup, ws *WebSocket, filter *nostr.Filter) error {
+// It calls accepted before it queries, for the caller to listen for new events
+// from then on: one saved while the query runs would otherwise reach nobody.
+func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGroup, ws *WebSocket, filter *nostr.Filter, accepted func()) error {
 	defer eose.Done()
 
 	// overwrite the filter (for example, to eliminate some kinds or
@@ -29,6 +31,8 @@ func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGr
 			return errors.New(nostr.NormalizeOKMessage(msg, "blocked"))
 		}
 	}
+
+	accepted()
 
 	// Cloistr: after the checks, or "limit":0 would be a way around them.
 	if filter.LimitZero {

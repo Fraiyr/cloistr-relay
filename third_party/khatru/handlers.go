@@ -374,7 +374,7 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 						if rl.getSubRelayFromFilter != nil {
 							srl = rl.getSubRelayFromFilter(filter)
 						}
-						err := srl.handleRequest(reqCtx, env.SubscriptionID, &eose, ws, &filter)
+						err := srl.handleRequest(reqCtx, env.SubscriptionID, &eose, ws, &filter, func() { rl.addReadListener(ws, read, srl, filter) })
 						if err != nil {
 							// fail everything if any filter is rejected
 							if !rl.dropRead(ws, read) {
@@ -386,8 +386,6 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 							}
 							ws.WriteJSON(nostr.ClosedEnvelope{SubscriptionID: env.SubscriptionID, Reason: reason})
 							return
-						} else {
-							rl.addReadListener(ws, read, srl, filter)
 						}
 					}
 

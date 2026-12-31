@@ -185,6 +185,11 @@ func getRecipient(event *nostr.Event) string {
 	return "unknown"
 }
 
+// notFor says whether evt is a gift wrap that is not addressed to reader.
+func notFor(reader string, evt *nostr.Event) bool {
+	return evt.Kind == KindGiftWrap && (reader == "" || evt.Tags.FindWithValue("p", reader) == nil)
+}
+
 // RegisterHandlers registers NIP-59 handlers with the relay
 func RegisterHandlers(relay *khatru.Relay, cfg *Config) *Handler {
 	handler := NewHandler(cfg)
@@ -201,6 +206,15 @@ func RegisterHandlers(relay *khatru.Relay, cfg *Config) *Handler {
 
 		// Overwrite gift wrap filters to enforce recipient matching
 		relay.OverwriteFilter = append(relay.OverwriteFilter, handler.OverwriteGiftWrapFilter())
+
+		// Both look at the kinds a filter names. One that names none asks for
+		// gift wraps too, so the events themselves are checked as well.
+		relay.HideEvent = append(relay.HideEvent, func(ctx context.Context, evt *nostr.Event) bool {
+			return notFor(khatru.GetAuthed(ctx), evt)
+		})
+		relay.PreventBroadcast = append(relay.PreventBroadcast, func(ws *khatru.WebSocket, evt *nostr.Event) bool {
+			return notFor(ws.AuthedPublicKey, evt)
+		})
 	}
 
 	// Log gift wrap events
