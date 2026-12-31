@@ -404,7 +404,7 @@ func (s *SearchBackend) QueryEvents(ctx context.Context, filter nostr.Filter) (c
 		}
 
 		// The best matches come first, so the rest is what matters least.
-		if size += len(content) + len(tagsJSON); size > share.Limit && len(found) > 0 {
+		if size += len(content) + tagsSize(tags); size > share.Limit && len(found) > 0 {
 			log.Printf("NIP-50 search: more than %d bytes found, stopped after %d results", share.Limit, len(found))
 			cancel()
 			break
@@ -429,6 +429,18 @@ func (s *SearchBackend) QueryEvents(ctx context.Context, filter nostr.Filter) (c
 		}
 	}()
 	return ch, nil
+}
+
+// tagsSize is what tags take in memory: some 24 bytes each, and for each value.
+func tagsSize(tags nostr.Tags) int {
+	size := 0
+	for _, tag := range tags {
+		size += 24
+		for _, value := range tag {
+			size += 24 + len(value)
+		}
+	}
+	return size
 }
 
 // searchTime is for the whole search.

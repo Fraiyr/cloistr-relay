@@ -77,3 +77,48 @@ func TestAWaitEnds(t *testing.T) {
 		t.Errorf("%d used, want 10", b.Used())
 	}
 }
+
+type addressKey struct{}
+
+// One address at its own limit waits, and nobody else does.
+func TestOneAddressCannotTakeAll(t *testing.T) {
+	b := &Budget{most: 100 * full, mostOfOne: 4 * full, wait: 50 * time.Millisecond}
+	b.Address = func(ctx context.Context) string { a, _ := ctx.Value(addressKey{}).(string); return a }
+	as := func(a string) context.Context { return context.WithValue(context.Background(), addressKey{}, a) }
+	var shares []*Share
+	for {
+		s, err := b.Take(as("slow"))
+		if errors.Is(err, ErrBusy) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := full
+		if b.Used()-s.Limit >= 2*full {
+			want = small
+		}
+		if s.Limit != want {
+			t.Fatalf("limit %d with %d used, want %d", s.Limit, b.Used()-s.Limit, want)
+		}
+		shares = append(shares, s)
+	}
+	if b.Used() != 4*full {
+		t.Errorf("one address has %d, want %d", b.Used(), 4*full)
+	}
+	for _, other := range []string{"other", ""} {
+		if s, err := b.Take(as(other)); err != nil || s.Limit != full {
+			t.Errorf("%q: %v %v, want a full share", other, s, err)
+		}
+	}
+	shares[0].Release()
+	if _, err := b.Take(as("slow")); err != nil {
+		t.Errorf("after giving some back: %v", err)
+	}
+	for _, s := range shares {
+		s.Release()
+	}
+	if n := b.of["slow"]; n != small {
+		t.Errorf("%d still counted for the address, want %d", n, small)
+	}
+}

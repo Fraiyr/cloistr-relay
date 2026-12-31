@@ -124,9 +124,10 @@ func (r *Reader) takeBatch(ctx context.Context, filter nostr.Filter, skip []stri
 
 func eventSize(evt *nostr.Event) int {
 	size := len(evt.Content)
-	for _, tag := range evt.Tags {
+	for _, tag := range evt.Tags { // see readBatch
+		size += 24
 		for _, value := range tag {
-			size += len(value)
+			size += 24 + len(value)
 		}
 	}
 	return size

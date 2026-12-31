@@ -46,6 +46,19 @@ func NewOpenLimit(most int, exempt []string) (*OpenLimit, error) {
 	return l, nil
 }
 
+// Address names the client of the connection in ctx, or "" if it is exempt or
+// there is none.
+func (l *OpenLimit) Address(ctx context.Context) string {
+	ws := khatru.GetConnection(ctx)
+	if ws == nil {
+		return ""
+	}
+	if client, limited := l.client(ws.Request); limited {
+		return client.String()
+	}
+	return ""
+}
+
 // Register adds the limit to the relay.
 func (l *OpenLimit) Register(relay *khatru.Relay) {
 	relay.RejectConnection = append(relay.RejectConnection, func(r *http.Request) bool {
