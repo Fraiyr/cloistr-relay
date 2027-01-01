@@ -104,7 +104,6 @@ func RegisterHandlers(relay *khatru.Relay, cfg *config.Config, useDistributedRat
 	relay.OnEphemeralEvent = append(relay.OnEphemeralEvent, func(ctx context.Context, event *nostr.Event) {
 		// Kind 24133 is used for NIP-46 Nostr Connect messages
 		if event.Kind == 24133 {
-			log.Printf("NIP-46 message relayed: %s -> %s", event.PubKey[:8], getRecipient(event))
 			metrics.RecordNIP46Message()
 		}
 	})
@@ -136,19 +135,6 @@ func buildRateLimitRejecter(
 		}
 		return false, ""
 	}
-}
-
-// getRecipient extracts the recipient pubkey from event tags
-func getRecipient(event *nostr.Event) string {
-	for _, tag := range event.Tags {
-		if len(tag) >= 2 && tag[0] == "p" {
-			if len(tag[1]) >= 8 {
-				return tag[1][:8] + "..."
-			}
-			return tag[1]
-		}
-	}
-	return "unknown"
 }
 
 // rejectInvalidEvents validates events and rejects invalid ones

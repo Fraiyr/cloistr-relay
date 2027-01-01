@@ -7,6 +7,8 @@ import (
 
 	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 // Handler manages HAVEN box routing for events and queries
@@ -75,7 +77,7 @@ func (h *Handler) RejectEvent() func(context.Context, *nostr.Event) (bool, strin
 
 		// Log routing decision
 		log.Printf("HAVEN: event %s (kind %d from %s) -> %s",
-			truncateID(event.ID), event.Kind, truncateID(event.PubKey), box)
+			logging.EventID(event), event.Kind, logging.EventKey(event), box)
 
 		// If box is unknown and we're in strict mode, reject
 		if box == BoxUnknown {
@@ -223,7 +225,7 @@ func (h *Handler) OnEventSaved() func(context.Context, *nostr.Event) {
 		}
 
 		box := h.router.RouteEvent(event)
-		log.Printf("HAVEN: stored event %s in %s box", truncateID(event.ID), box)
+		log.Printf("HAVEN: stored event %s in %s box", logging.EventID(event), box)
 	}
 }
 
@@ -464,11 +466,11 @@ func (h *MultiUserHandler) RejectEvent() func(context.Context, *nostr.Event) (bo
 		// Log routing decision
 		if result.OwnerPubkey != "" {
 			log.Printf("HAVEN[multi]: event %s (kind %d from %s) -> %s for user %s (tier: %s)",
-				truncateID(event.ID), event.Kind, truncateID(event.PubKey),
+				logging.EventID(event), event.Kind, logging.EventKey(event),
 				result.Box, truncateID(result.OwnerPubkey), result.Tier)
 		} else {
 			log.Printf("HAVEN[multi]: event %s (kind %d from %s) -> %s (no owner)",
-				truncateID(event.ID), event.Kind, truncateID(event.PubKey), result.Box)
+				logging.EventID(event), event.Kind, logging.EventKey(event), result.Box)
 		}
 
 		// If box is unknown, check if it can be accepted as community content
@@ -532,7 +534,7 @@ func (h *MultiUserHandler) RejectEvent() func(context.Context, *nostr.Event) (bo
 			wotResult := h.wotUserFilter.ShouldAllowToInbox(ctx, event, result.OwnerPubkey)
 			if !wotResult.Allowed {
 				log.Printf("HAVEN[multi]: event %s blocked by per-user WoT for %s: %s (source: %s)",
-					truncateID(event.ID), truncateID(result.OwnerPubkey), wotResult.Reason, wotResult.Source)
+					logging.EventID(event), truncateID(result.OwnerPubkey), wotResult.Reason, wotResult.Source)
 				h.metrics.RecordWoTBlock(wotResult.Source)
 				h.metrics.RecordAccessDenied(result.Box, "write", "wot_blocked")
 				h.metrics.RecordEventRejected(result.Box, "wot_blocked")
@@ -665,10 +667,10 @@ func (h *MultiUserHandler) OnEventSaved() func(context.Context, *nostr.Event) {
 
 		if result.OwnerPubkey != "" {
 			log.Printf("HAVEN[multi]: stored event %s in %s box for user %s",
-				truncateID(event.ID), result.Box, truncateID(result.OwnerPubkey))
+				logging.EventID(event), result.Box, truncateID(result.OwnerPubkey))
 		} else {
 			log.Printf("HAVEN[multi]: stored event %s in %s box (community)",
-				truncateID(event.ID), result.Box)
+				logging.EventID(event), result.Box)
 		}
 	}
 }

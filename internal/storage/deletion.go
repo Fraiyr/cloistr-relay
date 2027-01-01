@@ -19,6 +19,7 @@ import (
 
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/commitgate"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/groups"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 // maxDeletionNames is the most events one deletion may name. Our apps name far
@@ -44,7 +45,7 @@ func WireDeletion(r *khatru.Relay, db *sql.DB, after ...func(context.Context, *n
 		if err == nil || err == eventstore.ErrDupEvent || err == errTooManyNames {
 			return err
 		}
-		log.Printf("deletion %s failed, nothing changed: %v", evt.ID, err)
+		log.Printf("deletion %s failed, nothing changed: %v", logging.EventID(evt), err)
 		return errDeletionFailed
 	})
 	r.DeletionRequest = append(r.DeletionRequest, after...)

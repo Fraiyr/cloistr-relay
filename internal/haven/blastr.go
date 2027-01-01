@@ -10,6 +10,8 @@ import (
 
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/redis/go-redis/v9"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 // Blastr broadcasts outbox events to other relays
@@ -214,7 +216,7 @@ func (b *Blastr) Broadcast(event *nostr.Event) {
 		b.metrics.SetBlastrQueueSize(len(b.eventQueue))
 	default:
 		// Queue full, log and drop
-		log.Printf("HAVEN Blastr: queue full, dropping event %s", truncateID(event.ID))
+		log.Printf("HAVEN Blastr: queue full, dropping event %s", logging.EventID(event))
 		b.mu.Lock()
 		b.stats.EventsFailed++
 		b.mu.Unlock()
@@ -299,7 +301,7 @@ func (b *Blastr) broadcastEvent(event *nostr.Event) {
 	b.mu.Unlock()
 
 	log.Printf("HAVEN Blastr: broadcast event %s to %d/%d relays (retry queued: %d)",
-		truncateID(event.ID), successCount, len(b.config.BlastrRelays), len(failedRelays))
+		logging.EventID(event), successCount, len(b.config.BlastrRelays), len(failedRelays))
 }
 
 // Stats returns current broadcast statistics
@@ -361,7 +363,7 @@ func (b *Blastr) queueForRetry(event *nostr.Event, relayURL string, lastError st
 
 	b.metrics.RecordBlastrRetryQueued()
 	log.Printf("HAVEN Blastr: queued retry for event %s to %s (attempt %d, next: %v)",
-		truncateID(event.ID), relayURL, entry.Attempts, nextRetry.Format(time.RFC3339))
+		logging.EventID(event), relayURL, entry.Attempts, nextRetry.Format(time.RFC3339))
 }
 
 // retryWorker processes the retry queue periodically

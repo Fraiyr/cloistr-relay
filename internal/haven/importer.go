@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/nbd-wtf/go-nostr"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 // Importer fetches events addressed to the owner from other relays
@@ -243,7 +245,7 @@ func (i *Importer) pollRelay(relayURL string) {
 
 		// Store the event
 		if err := i.storeFunc(ctx, event); err != nil {
-			log.Printf("HAVEN Importer: failed to store event %s: %v", truncateID(event.ID), err)
+			log.Printf("HAVEN Importer: failed to store event %s: %v", logging.EventID(event), err)
 			continue
 		}
 

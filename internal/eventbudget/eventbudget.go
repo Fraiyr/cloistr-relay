@@ -37,6 +37,7 @@ import (
 
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/commitgate"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/fault"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 var exceededTotal = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -218,7 +219,7 @@ func run[T any](ctx context.Context, deadline time.Time, fn func(context.Context
 
 func exceeded(stage string, evt *nostr.Event) {
 	exceededTotal.WithLabelValues(stage).Inc()
-	log.Printf("event budget exceeded during %s for %s (kind %d)", stage, evt.ID, evt.Kind)
+	log.Printf("event budget exceeded during %s for %s (kind %d)", stage, logging.EventID(evt), evt.Kind)
 }
 
 type rejectResult struct {
@@ -254,7 +255,7 @@ func (b *Budget) wrapStore(h func(context.Context, *nostr.Event) error) func(con
 					ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), detachedTimeout)
 					defer cancel()
 					if err := h(ctx, evt); err != nil {
-						log.Printf("event budget: detached store of %s after abandoned replace failed: %v", evt.ID, err)
+						log.Printf("event budget: detached store of %s after abandoned replace failed: %v", logging.EventID(evt), err)
 					}
 				})
 			}
@@ -429,7 +430,7 @@ func (b *Budget) wrapQuery(h func(context.Context, nostr.Filter) (chan *nostr.Ev
 		})
 		if !ok {
 			exceededTotal.WithLabelValues("lookup").Inc()
-			log.Printf("event budget exceeded during lookup for %s", key)
+			log.Print("event budget exceeded during lookup")
 			// khatru skips a lookup that errors; the store that follows then
 			// finds the deadline passed and refuses the event.
 			return nil, context.DeadlineExceeded

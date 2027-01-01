@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -60,9 +61,9 @@ func RegisterObservability(relay *khatru.Relay) {
 		ctx, span := tracing.StartSpan(ctx, "event.process")
 		defer span.End()
 
-		span.SetAttribute("event.id", event.ID[:16]+"...")
+		span.SetAttribute("event.id", logging.EventID(event))
 		span.SetAttribute("event.kind", event.Kind)
-		span.SetAttribute("event.pubkey", event.PubKey[:16]+"...")
+		span.SetAttribute("event.pubkey", logging.EventKey(event))
 
 		start := time.Now()
 
@@ -72,8 +73,14 @@ func RegisterObservability(relay *khatru.Relay) {
 				span.SetStatus("rejected")
 				span.SetAttribute("reject.reason", msg)
 
+				// Every private message is first refused until its one-time key
+				// has signed in; that is no news, and a trace of it.
+				if logging.IsPrivate(event) && strings.HasPrefix(msg, "auth-required") {
+					return reject, msg
+				}
+
 				logger.Info(ctx, "event rejected", map[string]interface{}{
-					"event_id":    event.ID[:16],
+					"event_id":    logging.EventID(event),
 					"kind":        event.Kind,
 					"reason":      msg,
 					"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
@@ -88,10 +95,13 @@ func RegisterObservability(relay *khatru.Relay) {
 
 	// Event saved logging
 	relay.OnEventSaved = append(relay.OnEventSaved, func(ctx context.Context, event *nostr.Event) {
+		if logging.IsPrivate(event) {
+			return
+		}
 		logger.Debug(ctx, "event saved", map[string]interface{}{
-			"event_id": event.ID[:16],
+			"event_id": logging.EventID(event),
 			"kind":     event.Kind,
-			"pubkey":   event.PubKey[:16],
+			"pubkey":   logging.EventKey(event),
 		})
 	})
 
