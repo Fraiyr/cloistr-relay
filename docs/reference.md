@@ -150,7 +150,8 @@ Not used when `WRITE_AHEAD_ENABLED` is on (the write-ahead log keeps its stores)
 
 What names a person in a `p` tag is served only to a connection signed in (NIP-42)
 as that person: gift wraps (1059, 1060), and old private messages (4), which their
-author may read too. A filter for nothing else is answered `auth-required`. An app
+author may read too. A filter for nothing else is answered `auth-required`; one that
+asks for more gets its answer without them, and a request to sign in beside it. An app
 that reads direct messages must sign in to the relay; Chat has to before it goes live.
 
 ### Logs

@@ -238,6 +238,27 @@ func TestLogsHoldNothingAboutPeople(t *testing.T) {
 			t.Error("private message refused")
 		}
 	}
+	// Asked for more than private messages: an answer, and a request to sign in.
+	for _, filter := range []map[string]any{{"#p": []string{pub(reader)}}, {"kinds": []int{1, 1059}, "#p": []string{pub(reader)}}} {
+		mixed := dial("198.51.100.98")
+		mixed.send("REQ", "m", filter)
+		asked, served := false, false
+		for !asked || !served {
+			switch m := mixed.answer("AUTH", "EOSE", "CLOSED", "EVENT"); m[0] {
+			case "AUTH":
+				asked = true
+			case "EOSE":
+				served = true
+			case "EVENT":
+				if m[2].(map[string]any)["id"] == toReader.ID {
+					t.Error("not signed in, among others: got the private message")
+				}
+			default:
+				t.Fatalf("%v refused: %v", filter, m)
+			}
+		}
+		_ = mixed.conn.Close()
+	}
 	r := dial("198.51.100.99")
 	read := func(filter map[string]any) (ids []string, closed string) {
 		r.send("REQ", "r", filter)

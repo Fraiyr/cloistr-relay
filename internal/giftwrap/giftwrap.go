@@ -19,6 +19,7 @@ import (
 	"context"
 	"log"
 	"slices"
+	"sync"
 
 	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
@@ -210,6 +211,13 @@ func refuseRead(reader string, filter nostr.Filter) (bool, string) {
 	return true, "restricted: private messages are only for the people they name"
 }
 
+// leavesOut says whether the answer to filter may lack private messages only
+// because reader has not signed in. The client is then asked to, beside the answer.
+func leavesOut(reader string, filter nostr.Filter) bool {
+	return reader == "" && len(filter.Tags["p"]) > 0 &&
+		(len(filter.Kinds) == 0 || slices.ContainsFunc(filter.Kinds, func(k int) bool { return slices.Contains(privateKinds, k) }))
+}
+
 // refuseCountOfOthers refuses to count what names somebody else, or who wrote old
 // private messages. A filter without kinds counts those too.
 func refuseCountOfOthers(reader string, filter nostr.Filter) (bool, string) {
@@ -220,7 +228,7 @@ func refuseCountOfOthers(reader string, filter nostr.Filter) (bool, string) {
 	others := func(keys []string) bool {
 		return slices.ContainsFunc(keys, func(k string) bool { return k != reader })
 	}
-	old := slices.Contains(filter.Kinds, kindOldMessage)
+	old := all || slices.Contains(filter.Kinds, kindOldMessage)
 	if !others(filter.Tags["p"]) && (!old || len(filter.Tags["p"])+len(filter.Authors) > 0 && !others(filter.Authors)) {
 		return false, ""
 	}
@@ -250,8 +258,20 @@ func RegisterHandlers(relay *khatru.Relay, cfg *Config) *Handler {
 		relay.RejectCountFilter = append(relay.RejectCountFilter, rejectCount)
 	}
 
+	// Once per connection, for some clients ask their user each time.
+	var asked sync.Map // *khatru.WebSocket
+	relay.OnDisconnect = append(relay.OnDisconnect, func(ctx context.Context) { asked.Delete(khatru.GetConnection(ctx)) })
 	relay.RejectFilter = append(relay.RejectFilter, func(ctx context.Context, filter nostr.Filter) (bool, string) {
-		return refuseRead(khatru.GetAuthed(ctx), filter)
+		reader := khatru.GetAuthed(ctx)
+		if refused, msg := refuseRead(reader, filter); refused {
+			return true, msg // khatru asks, if that is why
+		}
+		if ws := khatru.GetConnection(ctx); ws != nil && leavesOut(reader, filter) {
+			if _, before := asked.LoadOrStore(ws, true); !before {
+				khatru.RequestAuth(ctx)
+			}
+		}
+		return false, ""
 	})
 	relay.RejectCountFilter = append(relay.RejectCountFilter, func(ctx context.Context, filter nostr.Filter) (bool, string) {
 		return refuseCountOfOthers(khatru.GetAuthed(ctx), filter)
