@@ -38,6 +38,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/giftwrap"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/groups"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/haven"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/history"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/management"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/lightning"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/membership"
@@ -251,6 +252,12 @@ func main() {
 		defer sweeperCancel()
 		go sweeper.Start(sweeperCtx)
 	}
+
+	// When each event arrived, which created_at does not say. It is added in the
+	// background: on a busy table it may take several tries.
+	historyCtx, historyCancel := context.WithCancel(context.Background())
+	defer historyCancel()
+	go history.New(rawDB).Start(historyCtx, cfg.HistoryReportEnabled)
 
 	// Initialize cache (Dragonfly/Redis)
 	var cacheClient *cache.Client

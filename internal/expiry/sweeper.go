@@ -3,14 +3,14 @@ package expiry
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
-	"errors"
 	"fmt"
 	"log"
 	"sort"
 	"time"
 
 	"github.com/lib/pq"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/leader"
 )
 
 type Config struct {
@@ -47,11 +47,11 @@ type SweepResult struct {
 type Sweeper struct {
 	db   *sql.DB
 	cfg  Config
-	lead *sql.Conn // holds sweepLockKey while this replica is the one that sweeps
+	lead *leader.Leader
 }
 
 func New(db *sql.DB, cfg Config) *Sweeper {
-	return &Sweeper{db: db, cfg: cfg}
+	return &Sweeper{db: db, cfg: cfg, lead: leader.New(db, sweepLockKey)}
 }
 
 const (
@@ -278,48 +278,9 @@ func (s *Sweeper) deleteBatch(ctx context.Context, nowUnix, graceUnix int64, ids
 	return n, nil
 }
 
-// leads says whether this replica is the one that sweeps. It becomes that by
-// taking a lock, which it keeps for as long as its connection lives; when the
-// replica goes, another takes over at its next pass.
-func (s *Sweeper) leads(ctx context.Context) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	if s.lead != nil {
-		if _, err := s.lead.ExecContext(ctx, "SELECT 1"); err == nil {
-			return true, nil
-		}
-		s.resign()
-	}
-	conn, err := s.db.Conn(ctx)
-	if err != nil {
-		return false, err
-	}
-	s.lead = conn
-	var got bool
-	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", sweepLockKey).Scan(&got); err != nil || !got {
-		s.resign()
-		return false, err
-	}
-	return true, nil
-}
-
-// resign closes the connection that holds the lock. It must not go back to the
-// pool, where it would keep the lock with nobody sweeping.
-func (s *Sweeper) resign() {
-	if s.lead == nil {
-		return
-	}
-	if err := s.lead.Raw(func(any) error { return driver.ErrBadConn }); err != nil && !errors.Is(err, driver.ErrBadConn) && !errors.Is(err, sql.ErrConnDone) {
-		log.Printf("expiry-sweeper: closing the lock connection: %v", err)
-	}
-	_ = s.lead.Close()
-	s.lead = nil
-}
-
 // pass sweeps if this replica is the one that does.
 func (s *Sweeper) pass(ctx context.Context) {
-	leads, err := s.leads(ctx)
+	leads, err := s.lead.Leads(ctx)
 	if err == nil && !leads {
 		log.Println("expiry-sweeper: another replica sweeps")
 		return
@@ -336,7 +297,7 @@ func (s *Sweeper) pass(ctx context.Context) {
 func (s *Sweeper) Start(ctx context.Context) {
 	log.Printf("expiry-sweeper: started (dry_run=%v interval=%v batch=%d gift_wrap_grace=%v)",
 		s.cfg.DryRun, s.cfg.Interval, s.cfg.BatchSize, s.cfg.GiftWrapGrace)
-	defer s.resign()
+	defer s.lead.Resign()
 
 	if ctx.Err() == nil {
 		s.pass(ctx)

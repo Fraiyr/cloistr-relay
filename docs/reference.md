@@ -38,6 +38,18 @@ For quick start and essential info, see [CLAUDE.md](../CLAUDE.md).
 | `RATE_LIMIT_EXEMPT_PUBKEYS` | - | Comma-separated pubkeys exempt from all rate limiting |
 | `RATE_LIMIT_DISTRIBUTED` | false | Use Dragonfly for distributed rate limiting |
 
+### History
+
+Events stay until their author deletes them or their own expiration passes. The
+relay deletes nothing because of its age.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `HISTORY_REPORT_ENABLED` | false | Log once a day, from one replica, what is stored by kind and age, and what would go if public notes, reposts and reactions were kept for 90 days only. Deletes nothing |
+
+When an event arrived is in the column `event.stored_at`, which the relay adds by
+itself. Events from before count as having arrived on that day.
+
 ### Web of Trust
 
 | Variable | Default | Description |

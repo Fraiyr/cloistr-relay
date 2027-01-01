@@ -183,6 +183,8 @@ type Config struct {
 	GroupsAllowPrivate          bool     // Allow private groups (default: true)
 
 	// NIP-40 Expiry Sweeper
+	HistoryReportEnabled bool // HISTORY_REPORT_ENABLED: log once a day what is stored, by kind and age; deletes nothing
+
 	ExpirySweepEnabled       bool          // Enable background expiry sweeper (default: false)
 	ExpirySweepDryRun        bool          // Log what would be deleted without deleting (default: true)
 	ExpirySweepInterval      time.Duration // How often to sweep (default: 1h)
@@ -789,6 +791,10 @@ func Load() (*Config, error) {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			cfg.ExpirySweepGiftWrapGrace = time.Duration(n) * 24 * time.Hour
 		}
+	}
+
+	if v := os.Getenv("HISTORY_REPORT_ENABLED"); v == "true" || v == "1" {
+		cfg.HistoryReportEnabled = true
 	}
 
 	// NIP-50 Search
