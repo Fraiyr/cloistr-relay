@@ -22,6 +22,7 @@ const (
 	reportLockKey int64 = 0x636C68697374 // "clhist"
 	firstReport         = 10 * time.Minute
 	reportEvery         = 24 * time.Hour
+	quickTries          = 20 // to add the column, before taking it slowly
 	mostKinds           = 40 // anyone can store any kind, so a report names the largest
 )
 
@@ -35,27 +36,37 @@ type History struct {
 	db          *sql.DB
 	lead        *leader.Leader
 	lockTimeout time.Duration
-	retry       time.Duration
+	retry       time.Duration // between the first quickTries
+	retrySlow   time.Duration // after them
 }
 
 // New returns a History of the events in db.
 func New(db *sql.DB) *History {
-	return &History{db: db, lead: leader.New(db, reportLockKey), lockTimeout: 500 * time.Millisecond, retry: 30 * time.Second}
+	return &History{db: db, lead: leader.New(db, reportLockKey), lockTimeout: 500 * time.Millisecond, retry: 30 * time.Second, retrySlow: 10 * time.Minute}
 }
 
 // Start adds the arrival time and then, if asked to, reports once a day, from
 // one replica, until ctx ends.
 func (h *History) Start(ctx context.Context, report bool) {
 	defer h.lead.Resign()
-	for {
+	// Each try may hold up saves for as long as lockTimeout, so a table that stays
+	// busy is not asked often.
+	wait := h.retry
+	for try := 1; ; try++ {
 		err := h.addArrivalTime(ctx)
 		if err == nil {
 			break
 		}
-		if ctx.Err() == nil {
-			log.Printf("history: arrival time not added yet, trying again in %v: %v", h.retry, err)
+		if ctx.Err() != nil {
+			return
 		}
-		if !sleep(ctx, h.retry) {
+		if try == quickTries {
+			wait = h.retrySlow
+			log.Printf("WARNING: history: arrival time not added after %d tries, from now on every %v: %v", try, wait, err)
+		} else {
+			log.Printf("history: arrival time not added yet, trying again in %v: %v", wait, err)
+		}
+		if !sleep(ctx, wait) {
 			return
 		}
 	}

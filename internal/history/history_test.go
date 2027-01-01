@@ -1,9 +1,13 @@
 package history
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,6 +141,34 @@ func TestArrivalTimeDoesNotHoldOthersUp(t *testing.T) {
 	defer func() { _ = long.Rollback() }()
 	if err := h.addArrivalTime(ctx); err != nil {
 		t.Errorf("with the column there: %v", err)
+	}
+}
+
+// A table that stays busy is asked less often, with a warning.
+func TestArrivalTimeSlowsDown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	db, _ := setup(t)
+	long, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = long.Rollback() }()
+	if _, err := long.Exec(`SELECT count(*) FROM event`); err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	h := New(db)
+	h.lockTimeout, h.retry, h.retrySlow = 5*time.Millisecond, time.Millisecond, time.Hour
+	done := make(chan struct{})
+	go func() { h.Start(ctx, false); close(done) }()
+	time.Sleep(3 * time.Second)
+	cancel()
+	<-done // nothing else writes to logged now
+	if quick, warned := strings.Count(logged.String(), "trying again"), strings.Count(logged.String(), "WARNING"); quick != quickTries-1 || warned != 1 {
+		t.Errorf("%d quick tries and %d warnings, want %d and 1", quick, warned, quickTries-1)
 	}
 }
 
