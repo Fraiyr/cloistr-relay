@@ -9,6 +9,8 @@ import (
 
 	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 // TrustCalculator calculates trust levels for pubkeys
@@ -320,9 +322,9 @@ func (h *Handler) OnEventSaved() func(context.Context, *nostr.Event) {
 		// Update follow relationships
 		if len(followees) > 0 {
 			if err := h.store.UpdateFollows(event.PubKey, followees); err != nil {
-				log.Printf("WoT: error updating follows for %s: %v", event.PubKey[:8], err)
+				log.Printf("WoT: error updating follows for %s: %v", logging.EventKey(event), err)
 			} else {
-				log.Printf("WoT: updated %d follows for %s", len(followees), event.PubKey[:8])
+				log.Printf("WoT: updated %d follows for %s", len(followees), logging.EventKey(event))
 			}
 		}
 	}

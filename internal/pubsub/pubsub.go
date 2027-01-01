@@ -15,6 +15,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/fault"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 // publishDropped counts events this pod failed to hand to other pods because
@@ -177,10 +178,7 @@ func (ps *PubSub) handleMessage(msg *redis.Message) {
 	}
 
 	// Broadcast to local subscribers
-	n := ps.relay.BroadcastEvent(em.Event)
-	if n > 0 {
-		log.Printf("Pub/sub: broadcast event %s to %d local subscribers", em.Event.ID[:8], n)
-	}
+	ps.relay.BroadcastEvent(em.Event)
 }
 
 // publishLoop handles async publishing of events to Redis
@@ -209,12 +207,12 @@ func (ps *PubSub) doPublish(event *nostr.Event) {
 
 	data, err := json.Marshal(em)
 	if err != nil {
-		log.Printf("Pub/sub: failed to marshal event %s: %v", event.ID[:8], err)
+		log.Printf("Pub/sub: failed to marshal event %s: %v", logging.EventID(event), err)
 		return
 	}
 
 	if err := ps.rdb.Publish(ps.ctx, ChannelName, data).Err(); err != nil {
-		log.Printf("Pub/sub: failed to publish event %s: %v", event.ID[:8], err)
+		log.Printf("Pub/sub: failed to publish event %s: %v", logging.EventID(event), err)
 	}
 }
 
@@ -229,7 +227,7 @@ func (ps *PubSub) Publish(ctx context.Context, event *nostr.Event) error {
 	case ps.publishCh <- event:
 	default:
 		publishDropped.Inc()
-		log.Printf("Pub/sub: publish buffer full, dropping event %s", event.ID[:8])
+		log.Printf("Pub/sub: publish buffer full, dropping event %s", logging.EventID(event))
 	}
 
 	return nil
@@ -241,7 +239,7 @@ func (ps *PubSub) CreateStoreEventHook() func(context.Context, *nostr.Event) err
 	return func(ctx context.Context, event *nostr.Event) error {
 		// Publish to other pods (fire and forget - don't fail the store if pub/sub fails)
 		if err := ps.Publish(ctx, event); err != nil {
-			log.Printf("Pub/sub: failed to publish event %s: %v", event.ID[:8], err)
+			log.Printf("Pub/sub: failed to publish event %s: %v", logging.EventID(event), err)
 		}
 		return nil
 	}
@@ -253,7 +251,7 @@ func (ps *PubSub) CreateEphemeralEventHook() func(context.Context, *nostr.Event)
 	return func(ctx context.Context, event *nostr.Event) {
 		// Publish to other pods (fire and forget)
 		if err := ps.Publish(ctx, event); err != nil {
-			log.Printf("Pub/sub: failed to publish ephemeral event %s: %v", event.ID[:8], err)
+			log.Printf("Pub/sub: failed to publish ephemeral event %s: %v", logging.EventID(event), err)
 		}
 	}
 }

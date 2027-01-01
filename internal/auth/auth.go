@@ -6,6 +6,8 @@ import (
 
 	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 // Policy defines the authentication policy for the relay
@@ -131,8 +133,9 @@ func requireAuthForWrite(cfg *Config) func(context.Context, *nostr.Event) (bool,
 		// Logging stays out here so evaluateWrite has no side effects and can be
 		// called directly from tests. Same two lines as before the split.
 		switch {
+		case logging.IsPrivate(event): // authed is its one-time key
 		case exemptKinds[event.Kind]:
-			log.Printf("Allowing auth-exempt kind %d from %s", event.Kind, shortKey(event.PubKey))
+			log.Printf("Allowing auth-exempt kind %d from %s", event.Kind, shortKey(logging.EventKey(event)))
 		case authed != "":
 			log.Printf("Authenticated write from %s", shortKey(authed))
 		}

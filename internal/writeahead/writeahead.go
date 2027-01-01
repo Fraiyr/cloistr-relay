@@ -25,6 +25,8 @@ import (
 	"github.com/fiatjaf/eventstore/postgresql"
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/redis/go-redis/v9"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 // Config holds WAL configuration
@@ -205,7 +207,7 @@ func (w *WAL) drainBatch() {
 		// Check if event is too old (failsafe)
 		age := time.Since(time.Unix(0, walEvt.Timestamp))
 		if age > w.config.EventTTL {
-			log.Printf("WAL event expired (age: %v), discarding: %s", age, walEvt.Event.ID)
+			log.Printf("WAL event expired (age: %v), discarding: %s", age, logging.EventID(walEvt.Event))
 			w.mu.Lock()
 			w.statsFailed++
 			w.mu.Unlock()
@@ -223,7 +225,7 @@ func (w *WAL) drainBatch() {
 				retryData, _ := json.Marshal(walEvt)
 				w.rdb.RPush(ctx, w.config.QueueKey, retryData)
 			} else {
-				log.Printf("WAL event exceeded max retries, discarding: %s", walEvt.Event.ID)
+				log.Printf("WAL event exceeded max retries, discarding: %s", logging.EventID(walEvt.Event))
 				w.mu.Lock()
 				w.statsFailed++
 				w.mu.Unlock()
