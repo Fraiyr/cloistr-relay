@@ -37,7 +37,6 @@ type Private struct {
 
 	mu       sync.RWMutex
 	projects map[string]map[string]bool // of each private project, who may read; nil: nobody
-	keys     map[string][]string        // of each private project, who signed its details and lists
 	events   map[string][]string        // of each event in one, the projects, also once deleted
 	noted    map[string]time.Time       // when an event was added that a running load may miss
 }
@@ -53,7 +52,8 @@ const (
 // belong to them, since a deletion still names its event when that is gone.
 func EnsurePrivateTables(db *sql.DB) error {
 	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS private_project (id text PRIMARY KEY);
-		CREATE TABLE IF NOT EXISTS private_event (id text NOT NULL, project text NOT NULL, PRIMARY KEY (id, project))`)
+		CREATE TABLE IF NOT EXISTS private_event (id text NOT NULL, project text NOT NULL, PRIMARY KEY (id, project));
+		CREATE INDEX IF NOT EXISTS private_event_project ON private_event (project)`)
 	if err != nil {
 		return fmt.Errorf("create private project tables: %w", err)
 	}
@@ -67,15 +67,17 @@ func LoadPrivate(ctx context.Context, db *sql.DB, onChange func()) (*Private, er
 	return p, p.load(ctx)
 }
 
-// loadRun is a load that several callers wait for.
+// loadRun is a load of some projects that several callers wait for.
 type loadRun struct {
+	ids  []string
 	done chan struct{}
 	err  error
 }
 
-// reload is a load that begins after the call. Calls that come while another load
-// runs share the next one, or many lists at once would each wait for their own.
-func (p *Private) reload() error {
+// reload is a load of the projects ids that begins after the call. Calls that come
+// while another load runs share the next one, or many lists at once would each
+// wait for their own.
+func (p *Private) reload(ids []string) error {
 	p.asking.Lock()
 	run := p.next
 	if run == nil {
@@ -88,9 +90,10 @@ func (p *Private) reload() error {
 			p.asking.Lock()
 			p.next = nil
 			p.asking.Unlock()
-			run.err = p.loadLocked(context.Background())
+			run.err = p.loadLocked(context.Background(), run.ids)
 		}()
 	}
+	run.ids = append(run.ids, ids...)
 	p.asking.Unlock()
 	<-run.done
 	return run.err
@@ -169,7 +172,7 @@ func (p *Private) Note(evt *nostr.Event) {
 	p.remember(evt, ids)
 	switch evt.Kind {
 	case KindGroupMetadata, KindGroupAdmins, KindGroupMembers, nostr.KindDeletion: // which may name a list
-		if err := p.reload(); err != nil {
+		if err := p.reload(ids); err != nil {
 			log.Printf("private projects: lists not read after a change: %v", err)
 			p.closeUnread(ids)
 		}
@@ -199,10 +202,11 @@ func (p *Private) remember(evt *nostr.Event, ids []string) {
 // not known.
 func (p *Private) closeUnread(ids []string) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	for _, id := range ids {
 		p.projects[id] = nil
 	}
+	p.mu.Unlock()
+	p.onChange()
 }
 
 // Hides says whether evt must not be given to reader, "" for one not signed in.
@@ -263,48 +267,49 @@ func asksForProjects(filter nostr.Filter) bool {
 }
 
 // countHidden counts the events matching filter that reader must not get.
-func (p *Private) countHidden(ctx context.Context, reader string, filter nostr.Filter) (int64, error) {
-	var tags []string
+func (p *Private) countHidden(ctx context.Context, reader string, filter nostr.Filter) (n int64, err error) {
+	var ids []string
 	p.mu.RLock()
 	for id, members := range p.projects {
 		if !members[reader] {
-			tags = append(tags, "h:"+id, "d:"+id)
-			for _, key := range p.keys[id] {
-				for _, kind := range metadataKindNames {
-					address := kind + ":" + key + ":" + id
-					tags = append(tags, "a:"+address, "A:"+address)
-				}
-			}
-		}
-	}
-	for evt, projects := range p.events {
-		if slices.ContainsFunc(projects, func(id string) bool { return !p.projects[id][reader] }) {
-			tags = append(tags, "e:"+evt, "E:"+evt)
+			ids = append(ids, id)
 		}
 	}
 	p.mu.RUnlock()
-	if len(tags) == 0 {
+	if len(ids) == 0 {
 		return 0, nil
+	}
+	query := `SELECT count(*) FROM event WHERE id IN (SELECT id FROM private_event WHERE project = ANY($1)) AND pubkey <> $2`
+	args := []any{pq.Array(ids), reader}
+	and := func(condition string, arg any) {
+		args = append(args, arg)
+		query += fmt.Sprintf(" AND "+condition, len(args))
+	}
+	if filter.IDs != nil {
+		and("id = ANY($%d)", pq.Array(filter.IDs))
+	}
+	if filter.Kinds != nil {
+		and("kind = ANY($%d)", pq.Array(filter.Kinds))
+	}
+	if filter.Authors != nil {
+		and("pubkey = ANY($%d)", pq.Array(filter.Authors))
+	}
+	for name, values := range filter.Tags {
+		tags := make([]string, len(values))
+		for i, value := range values {
+			tags[i] = name + ":" + value
+		}
+		and("tagvalues && $%d", pq.Array(tags))
+	}
+	if filter.Since != nil {
+		and("created_at >= $%d", int64(*filter.Since))
+	}
+	if filter.Until != nil {
+		and("created_at <= $%d", int64(*filter.Until))
 	}
 	ctx, cancel := context.WithTimeout(ctx, privateTimeout)
 	defer cancel()
-	query := `SELECT id, pubkey, created_at, kind, tags FROM event WHERE tagvalues && $1`
-	args := []any{pq.Array(tags)}
-	if len(filter.Kinds) > 0 {
-		args = append(args, pq.Array(filter.Kinds))
-		query += fmt.Sprintf(" AND kind = ANY($%d)", len(args))
-	}
-	if len(filter.Authors) > 0 {
-		args = append(args, pq.Array(filter.Authors))
-		query += fmt.Sprintf(" AND pubkey = ANY($%d)", len(args))
-	}
-	events, err := p.read(ctx, query, args...)
-	n := int64(0)
-	for _, evt := range events {
-		if filter.Matches(evt) && p.Hides(reader, evt) {
-			n++
-		}
-	}
+	err = p.db.QueryRowContext(ctx, query, args...).Scan(&n)
 	return n, err
 }
 
@@ -355,20 +360,33 @@ func (r records) ofKind(kind int) (events []*nostr.Event) {
 func (p *Private) load(ctx context.Context) error {
 	p.loading.Lock()
 	defer p.loading.Unlock()
-	return p.loadLocked(ctx)
+	return p.loadLocked(ctx, nil)
 }
 
-func (p *Private) loadLocked(ctx context.Context) error {
+// pointers finds what points at the events of project $1, one step further each
+// time it is run. Later ones are noted as they come.
+const pointers = `INSERT INTO private_event SELECT e.id, $1 FROM private_event p JOIN event e
+	ON e.tagvalues && ARRAY['e:' || p.id, 'E:' || p.id] AND e.kind = ANY($2) WHERE p.project = $1 ON CONFLICT DO NOTHING`
+
+// loadLocked is load, of the projects only or of all if that is nil.
+func (p *Private) loadLocked(ctx context.Context, only []string) error {
 	ctx, cancel := context.WithTimeout(ctx, privateTimeout)
 	defer cancel()
 	began := time.Now()
 
 	known := map[string]bool{}
-	if err := p.pairs(ctx, `SELECT id, '' FROM private_project`, func(id, _ string) { known[id] = true }); err != nil {
+	which, tags := ``, []string(nil)
+	args := []any{pq.Array([]int{KindGroupMetadata, KindGroupAdmins, KindGroupMembers})}
+	if only != nil {
+		for _, id := range only {
+			tags = append(tags, "d:"+id)
+		}
+		which, args = ` AND tagvalues && $2`, append(args, pq.Array(tags))
+	}
+	if err := p.pairs(ctx, `SELECT id, '' FROM private_project WHERE $1::text[] IS NULL OR id = ANY($1)`, func(id, _ string) { known[id] = true }, pq.Array(only)); err != nil {
 		return err
 	}
-	all, err := p.read(ctx, `SELECT id, pubkey, created_at, kind, tags FROM event WHERE kind = ANY($1)`,
-		pq.Array([]int{KindGroupMetadata, KindGroupAdmins, KindGroupMembers}))
+	all, err := p.read(ctx, `SELECT id, pubkey, created_at, kind, tags FROM event WHERE kind = ANY($1)`+which, args...)
 	if err != nil {
 		return err
 	}
@@ -380,7 +398,7 @@ func (p *Private) loadLocked(ctx context.Context) error {
 		id := evt.Tags.GetD()
 		byID[id] = append(byID[id], evt)
 	}
-	projects, keys := map[string]map[string]bool{}, map[string][]string{}
+	projects, events := map[string]map[string]bool{}, map[string][]string{}
 	for id, recs := range byID {
 		private, members, err := whoMayRead(ctx, id, recs, known[id])
 		if err != nil {
@@ -395,48 +413,53 @@ func (p *Private) loadLocked(ctx context.Context) error {
 			continue
 		}
 		projects[id] = members
-		for _, evt := range recs {
-			if !slices.Contains(keys[id], evt.PubKey) {
-				keys[id] = append(keys[id], evt.PubKey)
-			}
+		if known[id] && only != nil {
+			continue // a change of its lists; its events are known
 		}
-		if _, err := p.db.ExecContext(ctx, `WITH named AS (INSERT INTO private_project VALUES ($1) ON CONFLICT DO NOTHING)
-			INSERT INTO private_event SELECT id, $1 FROM event WHERE tagvalues && ARRAY['h:' || $1] OR (kind BETWEEN 39000 AND 39003 AND tagvalues && ARRAY['d:' || $1])
-			ON CONFLICT DO NOTHING`, id); err != nil {
+		if err := p.collect(ctx, id, recs, !known[id]); err != nil {
+			return err
+		}
+		if err := p.pairs(ctx, `SELECT id, project FROM private_event WHERE project = $1`, func(evt, project string) { events[evt] = append(events[evt], project) }, id); err != nil {
 			return err
 		}
 	}
-	events := map[string][]string{}
-	if err := p.pairs(ctx, `SELECT id, project FROM private_event`, func(id, project string) { events[id] = append(events[id], project) }); err != nil {
-		return err
-	}
 
 	p.mu.Lock()
-	lost := false
-	for id, before := range p.projects {
-		for member := range before {
-			if now, private := projects[id]; private && !now[member] {
-				lost = true
+	if only != nil { // the others stay as they are
+		for id, members := range p.projects {
+			if !slices.Contains(only, id) {
+				projects[id] = members
 			}
 		}
 	}
-	for id := range projects {
-		if _, before := p.projects[id]; !before {
+	lost := false
+	for id, members := range projects {
+		before, was := p.projects[id]
+		if !was {
 			lost = true
+		}
+		for member := range before {
+			lost = lost || !members[member]
 		}
 	}
 	for id, at := range p.noted {
 		if at.Before(began) {
 			delete(p.noted, id)
 		}
-		for _, project := range p.events[id] { // stored while this was reading
-			if _, private := projects[project]; private && !slices.Contains(events[id], project) {
+	}
+	for id, before := range p.events {
+		// Only from the whole does something go: what belongs to no private project.
+		if _, recent := p.noted[id]; only == nil && !recent {
+			continue
+		}
+		for _, project := range before {
+			if !slices.Contains(events[id], project) {
 				events[id] = append(events[id], project)
 			}
 		}
 	}
 	changed := !maps.EqualFunc(p.projects, projects, func(a, b map[string]bool) bool { return maps.Equal(a, b) })
-	p.projects, p.keys, p.events = projects, keys, events
+	p.projects, p.events = projects, events
 	p.mu.Unlock()
 	if changed {
 		log.Printf("private projects: %d, with %d events", len(projects), len(events))
@@ -447,8 +470,39 @@ func (p *Private) loadLocked(ctx context.Context) error {
 	return nil
 }
 
-func (p *Private) pairs(ctx context.Context, query string, take func(a, b string)) error {
-	rows, err := p.db.QueryContext(ctx, query)
+// collect writes down which events belong to the project id. first: it was not
+// private before, so what points at them has not been noted.
+func (p *Private) collect(ctx context.Context, id string, recs records, first bool) error {
+	tags := []string{"h:" + id}
+	for _, evt := range recs {
+		for _, kind := range metadataKindNames {
+			address := kind + ":" + evt.PubKey + ":" + id
+			if !slices.Contains(tags, "a:"+address) {
+				tags = append(tags, "a:"+address, "A:"+address)
+			}
+		}
+	}
+	if _, err := p.db.ExecContext(ctx, `WITH named AS (INSERT INTO private_project VALUES ($1) ON CONFLICT DO NOTHING)
+		INSERT INTO private_event SELECT id, $1 FROM event WHERE tagvalues && $2 OR (kind BETWEEN 39000 AND 39003 AND tagvalues && ARRAY['d:' || $1])
+		ON CONFLICT DO NOTHING`, id, pq.Array(tags)); err != nil {
+		return err
+	}
+	for more := first; more; {
+		done, err := p.db.ExecContext(ctx, pointers, id, pq.Array(pointing))
+		if err != nil {
+			return err
+		}
+		n, err := done.RowsAffected()
+		if err != nil {
+			return err
+		}
+		more = n > 0
+	}
+	return nil
+}
+
+func (p *Private) pairs(ctx context.Context, query string, take func(a, b string), args ...any) error {
+	rows, err := p.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}

@@ -28,7 +28,7 @@ import (
 )
 
 type privateTest struct {
-	t       *testing.T
+	t       testing.TB
 	db      *sql.DB
 	private *groups.Private
 	url     string
@@ -100,7 +100,7 @@ func (p *privateTest) publish(conn *nostr.Relay, events ...*nostr.Event) {
 }
 
 type openedSync struct {
-	t     *testing.T
+	t     testing.TB
 	conn  *websocket.Conn
 	first string
 	ids   []string
@@ -162,7 +162,7 @@ func (p *privateTest) openSync(filter nostr.Filter) *openedSync {
 	return s
 }
 
-func startPrivate(t *testing.T) *privateTest {
+func startPrivate(t testing.TB) *privateTest {
 	t.Helper()
 	admin := testdb.Open(t, "postgres://postgres:postgres@localhost:5450/nostr_test?sslmode=disable")
 	name := fmt.Sprintf("private_%d", time.Now().UnixNano())
@@ -406,9 +406,28 @@ func TestPrivateProjectsAreForTheirMembers(t *testing.T) {
 		t.Error("private again: not for its members only")
 	}
 
-	// Lists that cannot be read after a change: for nobody.
+	// Marked private only now: also what points at its messages, and at that.
+	late := "late-" + pub(owner)[:16] + "-01234567"
+	lateMessage := p.sign(member, 9, nostr.Tag{"h", late})
+	reaction := p.sign(member, 7, nostr.Tag{"e", lateMessage.ID})
+	onReaction := p.sign(member, 1111, nostr.Tag{"E", reaction.ID})
+	p.publish(anyone, lateMessage, reaction, onReaction, p.sign(owner, 39000, nostr.Tag{"d", late}, nostr.Tag{"private"}))
+	for _, evt := range []*nostr.Event{lateMessage, reaction, onReaction} {
+		if got := p.ask(anyone, nostr.Filter{IDs: []string{evt.ID}}); len(got) != 0 {
+			t.Errorf("made private later: kind %d is open", evt.Kind)
+		}
+		if n, _, err := anyone.Count(context.Background(), nostr.Filters{{IDs: []string{evt.ID}}}); n != 0 || err != nil {
+			t.Errorf("made private later: kind %d is counted: %d %v", evt.Kind, n, err)
+		}
+	}
+
+	// Lists that cannot be read after a change: for nobody, and no sync goes on.
+	opened = p.openSync(nostr.Filter{Authors: []string{pub(member)}})
 	_ = p.db.Close()
 	p.private.Note(p.sign(stranger, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)}))
+	if answer := opened.send("NEG-MSG", "s", opened.first); answer[0] != "NEG-ERROR" || answer[2] != "CLOSED" {
+		t.Errorf("lists unreadable, and a sync goes on: %v", answer[0])
+	}
 	if !p.private.Hides(pub(member), byAnother(message)) {
 		// A member's own message stays theirs, so ask for another's.
 		t.Error("lists unreadable, and a member reads")
@@ -456,4 +475,49 @@ func TestPrivateProjectsLeaveStoringAlone(t *testing.T) {
 	if saved != 1 {
 		t.Errorf("%d profiles saved, want 1", saved)
 	}
+}
+
+// What private events cost: go test -run xxx -bench Private ./internal/groups
+func BenchmarkPrivate(b *testing.B) {
+	p := startPrivate(b)
+	owner := nostr.GeneratePrivateKey()
+	id := "many-" + pub(owner)[:16] + "-01234567"
+	if _, err := p.db.Exec(`INSERT INTO event (id, pubkey, created_at, kind, tags, content, sig)
+		SELECT encode(sha256(n::text::bytea), 'hex'), $1, 1700000000 + n, 9, jsonb_build_array(jsonb_build_array('h', CASE WHEN n % 4 = 0 THEN 'open' ELSE $2 END)), 'x', ''
+		FROM generate_series(1, 200000) n`, pub(owner), id); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := p.db.Exec(`ANALYZE event`); err != nil {
+		b.Fatal(err)
+	}
+	conn := p.connect("")
+	began := time.Now()
+	p.publish(conn, p.sign(owner, 39000, nostr.Tag{"d", id}, nostr.Tag{"private"}))
+	b.Logf("200,000 events, 150,000 of them private: marking it private took %v", time.Since(began))
+	timed := func(what string, do func()) {
+		b.Run(what, func(b *testing.B) {
+			for b.Loop() {
+				do()
+			}
+		})
+	}
+	for what, filter := range map[string]nostr.Filter{
+		"count/author":  {Authors: []string{pub(owner)}},
+		"count/project": {Tags: nostr.TagMap{"h": {id}}},
+		"count/other":   {Kinds: []int{1}},
+	} {
+		timed(what, func() {
+			if _, _, err := conn.Count(context.Background(), nostr.Filters{filter}); err != nil {
+				b.Fatal(err)
+			}
+		})
+	}
+	list := p.sign(owner, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(owner)})
+	p.publish(conn, list)
+	timed("one list", func() { p.private.Note(list) })
+	timed("everything, as once a minute", func() {
+		if _, err := groups.LoadPrivate(context.Background(), p.db, func() {}); err != nil {
+			b.Fatal(err)
+		}
+	})
 }
