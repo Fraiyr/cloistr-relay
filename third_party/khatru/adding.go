@@ -33,9 +33,14 @@ func (rl *Relay) handleNormal(ctx context.Context, evt *nostr.Event) (skipBroadc
 		}
 	}
 
+	// Cloistr: ends the lookups below, which take one event at most, and marks
+	// them: a save must not wait for clients that are slow to read.
+	lookup, done := context.WithCancel(context.WithValue(ctx, lookupKey{}, true))
+	defer done()
+
 	// Check to see if the event has been deleted by ID
 	for _, query := range rl.QueryEvents {
-		ch, err := query(ctx, nostr.Filter{
+		ch, err := query(lookup, nostr.Filter{
 			Kinds:   []int{5},
 			Authors: []string{evt.PubKey}, // Cloistr: or anyone could block the event
 			Tags:    nostr.TagMap{"#e": []string{evt.ID}},
@@ -78,7 +83,7 @@ func (rl *Relay) handleNormal(ctx context.Context, evt *nostr.Event) (skipBroadc
 		// Check to see if the event has been deleted by address
 		for _, query := range rl.QueryEvents {
 			address := fmt.Sprintf("%d:%s:%s", evt.Kind, evt.PubKey, evt.Tags.GetD())
-			ch, err := query(ctx, nostr.Filter{
+			ch, err := query(lookup, nostr.Filter{
 				Kinds:   []int{5},
 				Authors: []string{evt.PubKey}, // Cloistr: as above
 				Since:   &evt.CreatedAt,

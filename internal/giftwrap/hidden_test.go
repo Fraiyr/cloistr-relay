@@ -34,3 +34,27 @@ func TestGiftWrapsAreForTheirRecipient(t *testing.T) {
 		}
 	}
 }
+
+func TestGiftWrapsAreCountedForTheirRecipient(t *testing.T) {
+	alice, bob := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	to := func(p ...string) nostr.TagMap { return nostr.TagMap{"p": p} }
+	for _, tc := range []struct {
+		what    string
+		reader  string
+		filter  nostr.Filter
+		refused bool
+	}{
+		{"own", alice, nostr.Filter{Kinds: []int{KindGiftWrap}, Tags: to(alice)}, false},
+		{"another's", bob, nostr.Filter{Kinds: []int{KindGiftWrap}, Tags: to(alice)}, true},
+		{"own and another's", bob, nostr.Filter{Kinds: []int{KindGiftWrap}, Tags: to(bob, alice)}, true},
+		{"anybody's", alice, nostr.Filter{Kinds: []int{1, KindGiftWrap}}, true},
+		{"not signed in", "", nostr.Filter{Kinds: []int{KindGiftWrap}, Tags: to(alice)}, true},
+		{"no kinds", alice, nostr.Filter{}, true},
+		{"no kinds, own", alice, nostr.Filter{Tags: to(alice)}, false},
+		{"notes", "", nostr.Filter{Kinds: []int{1}}, false},
+	} {
+		if refused, msg := refuseCount(tc.reader, tc.filter); refused != tc.refused {
+			t.Errorf("%s: refused=%v %s", tc.what, refused, msg)
+		}
+	}
+}

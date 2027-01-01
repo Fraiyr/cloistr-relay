@@ -2,10 +2,8 @@ package middleware
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"net/http"
-	"sync/atomic"
+	"strings"
 	"time"
 
 	"github.com/fiatjaf/khatru"
@@ -15,54 +13,44 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/clientip"
 )
 
-var connectionCounter uint64
-
-// GenerateConnectionID creates a unique connection ID
-func GenerateConnectionID() string {
-	// Incrementing counter + random suffix for uniqueness across restarts
-	count := atomic.AddUint64(&connectionCounter, 1)
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString([]byte{
-		byte(count >> 24), byte(count >> 16), byte(count >> 8), byte(count),
-	}) + hex.EncodeToString(b)
+// rejectPrivate asks handlers about a private event and leaves no trace of it,
+// unless it is refused, and then no name. Every gift wrap is refused at first,
+// until its one-time key has signed in; that is no news either.
+func rejectPrivate(ctx context.Context, logger *logging.Logger, handlers []func(context.Context, *nostr.Event) (bool, string), event *nostr.Event) (bool, string) {
+	for _, handler := range handlers {
+		if reject, msg := handler(ctx, event); reject {
+			if !strings.HasPrefix(msg, "auth-required") {
+				logger.Info(ctx, "event rejected", map[string]interface{}{"kind": event.Kind, "reason": msg})
+			}
+			return reject, msg
+		}
+	}
+	return false, ""
 }
 
 // RegisterObservability registers logging and tracing hooks with the relay
 func RegisterObservability(relay *khatru.Relay) {
 	logger := logging.Default().WithComponent("relay")
 
-	// Connection logging
-	relay.OnConnect = append(relay.OnConnect, func(ctx context.Context) {
-		connID := GenerateConnectionID()
-		ip := getClientIP(ctx)
-
-		// Store connection ID in context for later use
-		// Note: khatru manages its own context, so we log here
-		logger.Info(ctx, "client connected", map[string]interface{}{
-			"connection_id": connID,
-			"remote_ip":     ip,
-		})
-	})
-
-	relay.OnDisconnect = append(relay.OnDisconnect, func(ctx context.Context) {
-		ip := getClientIP(ctx)
-		logger.Info(ctx, "client disconnected", map[string]interface{}{
-			"remote_ip": ip,
-		})
-	})
+	// Connections are counted (internal/metrics) and not logged. When somebody
+	// connects is when they send something, see logging.IsGiftWrap. Only one that
+	// is refused is logged, below, with its address shortened.
 
 	// Event processing observability
 	originalRejectEvent := relay.RejectEvent
 	relay.RejectEvent = nil
 
 	relay.RejectEvent = append(relay.RejectEvent, func(ctx context.Context, event *nostr.Event) (bool, string) {
+		if logging.IsPrivate(event) {
+			return rejectPrivate(ctx, logger, originalRejectEvent, event)
+		}
+
 		ctx, span := tracing.StartSpan(ctx, "event.process")
 		defer span.End()
 
-		span.SetAttribute("event.id", event.ID[:16]+"...")
+		span.SetAttribute("event.id", logging.EventID(event))
 		span.SetAttribute("event.kind", event.Kind)
-		span.SetAttribute("event.pubkey", event.PubKey[:16]+"...")
+		span.SetAttribute("event.pubkey", logging.EventKey(event))
 
 		start := time.Now()
 
@@ -73,7 +61,7 @@ func RegisterObservability(relay *khatru.Relay) {
 				span.SetAttribute("reject.reason", msg)
 
 				logger.Info(ctx, "event rejected", map[string]interface{}{
-					"event_id":    event.ID[:16],
+					"event_id":    logging.EventID(event),
 					"kind":        event.Kind,
 					"reason":      msg,
 					"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
@@ -88,10 +76,13 @@ func RegisterObservability(relay *khatru.Relay) {
 
 	// Event saved logging
 	relay.OnEventSaved = append(relay.OnEventSaved, func(ctx context.Context, event *nostr.Event) {
+		if logging.IsPrivate(event) {
+			return
+		}
 		logger.Debug(ctx, "event saved", map[string]interface{}{
-			"event_id": event.ID[:16],
+			"event_id": logging.EventID(event),
 			"kind":     event.Kind,
-			"pubkey":   event.PubKey[:16],
+			"pubkey":   logging.EventKey(event),
 		})
 	})
 
@@ -133,13 +124,12 @@ func RegisterObservability(relay *khatru.Relay) {
 	relay.RejectConnection = nil
 
 	relay.RejectConnection = append(relay.RejectConnection, func(r *http.Request) bool {
-		ip := extractIP(r)
 		userAgent := r.Header.Get("User-Agent")
 
 		for _, handler := range originalRejectConnection {
 			if handler(r) {
 				logger.Warn(context.Background(), "connection rejected", map[string]interface{}{
-					"remote_ip":  ip,
+					"remote_ip":  clientip.Short(clientip.FromRequest(r)),
 					"user_agent": userAgent,
 				})
 				return true
@@ -148,18 +138,4 @@ func RegisterObservability(relay *khatru.Relay) {
 
 		return false
 	})
-}
-
-// getClientIP returns the client IP of the khatru connection in ctx.
-// See internal/clientip for why this never reads X-Forwarded-For.
-func getClientIP(ctx context.Context) string {
-	if ip := clientip.FromContext(ctx); ip != "" {
-		return ip
-	}
-	return "unknown"
-}
-
-// extractIP returns the client IP for an HTTP request (see internal/clientip).
-func extractIP(r *http.Request) string {
-	return clientip.FromRequest(r)
 }

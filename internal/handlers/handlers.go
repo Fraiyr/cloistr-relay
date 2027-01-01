@@ -13,6 +13,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/config"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/metrics"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/ratelimit"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readbudget"
 )
 
 // RateLimitExemptChecker checks whether a pubkey is dynamically exempt from rate limiting.
@@ -90,21 +91,20 @@ func RegisterHandlers(relay *khatru.Relay, cfg *config.Config, useDistributedRat
 		log.Printf("Rate limit (in-memory): %d connections/sec per IP", cfg.RateLimitConnectionsPerSec)
 	}
 
-	// Log connections
-	relay.OnConnect = append(relay.OnConnect, func(ctx context.Context) {
-		log.Printf("Client connected")
-	})
-
-	// Log disconnections
-	relay.OnDisconnect = append(relay.OnDisconnect, func(ctx context.Context) {
-		log.Printf("Client disconnected")
-	})
+	limit, err := ratelimit.NewOpenLimit(cfg.MaxConnectionsPerIP, cfg.MaxConnectionsExempt)
+	if err != nil {
+		log.Fatalf("MAX_CONNECTIONS_EXEMPT: %v", err)
+	}
+	readbudget.Pod.Address = limit.Address
+	if cfg.MaxConnectionsPerIP > 0 {
+		limit.Register(relay)
+		log.Printf("Open connections: at most %d per IP (exempt: %v)", cfg.MaxConnectionsPerIP, cfg.MaxConnectionsExempt)
+	}
 
 	// NIP-46: Handle ephemeral events (kinds 20000-30000) for Nostr Connect
 	relay.OnEphemeralEvent = append(relay.OnEphemeralEvent, func(ctx context.Context, event *nostr.Event) {
 		// Kind 24133 is used for NIP-46 Nostr Connect messages
 		if event.Kind == 24133 {
-			log.Printf("NIP-46 message relayed: %s -> %s", event.PubKey[:8], getRecipient(event))
 			metrics.RecordNIP46Message()
 		}
 	})
@@ -136,19 +136,6 @@ func buildRateLimitRejecter(
 		}
 		return false, ""
 	}
-}
-
-// getRecipient extracts the recipient pubkey from event tags
-func getRecipient(event *nostr.Event) string {
-	for _, tag := range event.Tags {
-		if len(tag) >= 2 && tag[0] == "p" {
-			if len(tag[1]) >= 8 {
-				return tag[1][:8] + "..."
-			}
-			return tag[1]
-		}
-	}
-	return "unknown"
 }
 
 // rejectInvalidEvents validates events and rejects invalid ones

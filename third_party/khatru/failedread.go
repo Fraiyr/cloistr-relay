@@ -78,6 +78,11 @@ func (rl *Relay) tooMuch(ws *WebSocket, req *nostr.ReqEnvelope) string {
 	return ""
 }
 
+type lookupKey struct{}
+
+// IsLookup says that a query is the relay's own, made while it saves an event.
+func IsLookup(ctx context.Context) bool { return ctx.Value(lookupKey{}) != nil }
+
 func (rl *Relay) hidden(ctx context.Context, evt *nostr.Event) bool {
 	for _, hide := range rl.HideEvent {
 		if hide(ctx, evt) {

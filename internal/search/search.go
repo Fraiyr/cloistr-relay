@@ -13,6 +13,8 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readbudget"
 )
 
 var DefaultSearchKinds = []int{1, 11, 1111, 30023}
@@ -348,6 +350,17 @@ func (s *SearchBackend) QueryEvents(ctx context.Context, filter nostr.Filter) (c
 	query, args := s.buildSearchQuery(filter, tsquery)
 	// All results are read before the first is passed on: the client may be slow
 	// to take them, and must not hold the database connection meanwhile.
+	share, err := readbudget.Pod.Take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	passedOn := false
+	defer func() {
+		if !passedOn {
+			share.Release()
+		}
+	}()
+	client := ctx
 	ctx, cancel := context.WithTimeout(ctx, searchTime)
 	defer cancel()
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -391,28 +404,47 @@ func (s *SearchBackend) QueryEvents(ctx context.Context, filter nostr.Filter) (c
 		}
 
 		// The best matches come first, so the rest is what matters least.
-		if size += len(content) + len(tagsJSON); size > searchBytes && len(found) > 0 {
-			log.Printf("NIP-50 search: more than %d bytes found, stopped after %d results", searchBytes, len(found))
+		if size += len(content) + tagsSize(tags); size > share.Limit && len(found) > 0 {
+			log.Printf("NIP-50 search: more than %d bytes found, stopped after %d results", share.Limit, len(found))
 			cancel()
 			break
 		}
 		found = append(found, event)
 	}
-	if err := rows.Err(); err != nil && size <= searchBytes {
+	if err := rows.Err(); err != nil && size <= share.Limit {
 		return nil, fmt.Errorf("read search results: %w", err)
 	}
-	ch := make(chan *nostr.Event, len(found))
-	for _, event := range found {
-		ch <- event
-	}
-	close(ch)
+	share.Set(size)
+	passedOn = true
+	ch := make(chan *nostr.Event)
+	go func() {
+		defer close(ch)
+		defer share.Release()
+		for _, event := range found {
+			select {
+			case ch <- event:
+			case <-client.Done():
+				return
+			}
+		}
+	}()
 	return ch, nil
 }
 
-const (
-	searchTime  = 15 * time.Second // for the whole search
-	searchBytes = 4 << 20          // for all results together
-)
+// tagsSize is what tags take in memory: some 24 bytes each, and for each value.
+func tagsSize(tags nostr.Tags) int {
+	size := 0
+	for _, tag := range tags {
+		size += 24
+		for _, value := range tag {
+			size += 24 + len(value)
+		}
+	}
+	return size
+}
+
+// searchTime is for the whole search.
+const searchTime = 15 * time.Second
 
 func (s *SearchBackend) buildSearchQuery(filter nostr.Filter, tsquery string) (string, []any) {
 	var conditions []string

@@ -15,6 +15,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/nbd-wtf/go-nostr"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readbudget"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/storage"
 )
 
@@ -182,4 +183,47 @@ func TestASlowClientLeavesThePoolFree(t *testing.T) {
 	if n := w.admin.Stats().InUse; n != 0 {
 		t.Errorf("%d connections still in use", n)
 	}
+}
+
+// What a read has in memory counts for the pod until it is passed on, or until
+// the client leaves.
+func TestAReadGivesItsMemoryBack(t *testing.T) {
+	w := newWritePath(t, 0)
+	for i := range 10 {
+		if _, err := w.admin.Exec(`INSERT INTO event (id, pubkey, created_at, kind, tags, content, sig) VALUES ($1, 'pk', $2, 1, '[]', $3, 'sig')`,
+			fmt.Sprintf("%064x", i), 1000+i, strings.Repeat("x", 300_000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	used := func(want int, when string) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); readbudget.Pod.Used() != want; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: %d bytes in use, want %d", when, readbudget.Pod.Used(), want)
+			}
+		}
+	}
+	used(0, "before")
+	reader := storage.NewReader(batchBackend(w))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch, err := reader.QueryEvents(ctx, nostr.Filter{Kinds: []int{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	used(900_000, "first batch, nothing taken")
+	n := 0
+	for range ch {
+		n++
+	}
+	if n != 10 {
+		t.Errorf("%d events, want 10", n)
+	}
+	used(0, "all taken")
+	if _, err := reader.QueryEvents(ctx, nostr.Filter{Kinds: []int{1}}); err != nil {
+		t.Fatal(err)
+	}
+	used(900_000, "second read")
+	cancel()
+	used(0, "client gone")
 }

@@ -14,6 +14,8 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 	"github.com/nbd-wtf/go-nostr"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readbudget"
 )
 
 // Reader reads events like PostgresBackend.QueryEvents, but tells khatru when
@@ -41,10 +43,10 @@ func NewReader(db *postgresql.PostgresBackend) *Reader {
 }
 
 // A read holds a database connection only while a batch comes in, never while a
-// client takes it: a few slow clients would otherwise hold the whole pool.
+// client takes it: a few slow clients would otherwise hold the whole pool. How
+// large a batch may be is up to readbudget.
 const (
-	batchBytes = 1 << 20
-	batchTime  = 15 * time.Second
+	batchTime = 15 * time.Second
 )
 
 // QueryEvents reads the stored events matching filter, newest first, a batch at
@@ -53,13 +55,14 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 	if filter.Limit < 1 || filter.Limit > r.backend.QueryLimit {
 		filter.Limit = r.backend.QueryLimit
 	}
-	batch, more, err := r.readBatch(ctx, filter, nil)
+	share, batch, more, err := r.takeBatch(ctx, filter, nil)
 	if err != nil {
 		return nil, err
 	}
 	ch := make(chan *nostr.Event)
 	go func() {
 		defer close(ch)
+		defer func() { share.Release() }()
 		var last []string // ids sent whose second is the last one sent
 		for {
 			for _, evt := range batch {
@@ -84,18 +87,55 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 				}
 			}
 			filter.Until = &end
-			if batch, more, err = r.readBatch(ctx, filter, last); err != nil {
+			share.Release()
+			next, events, others, err := r.takeBatch(ctx, filter, last)
+			if err != nil {
 				khatru.FailRead(ctx, err)
 				return
 			}
+			share, batch, more = next, events, others
 		}
 	}()
 	return ch, nil
 }
 
+// takeBatch is readBatch with the memory for it, which the caller releases once
+// the batch has been passed on.
+func (r *Reader) takeBatch(ctx context.Context, filter nostr.Filter, skip []string) (*readbudget.Share, []*nostr.Event, bool, error) {
+	var share *readbudget.Share
+	var err error
+	if khatru.IsLookup(ctx) {
+		share = readbudget.Pod.TakeNow()
+	} else if share, err = readbudget.Pod.Take(ctx); err != nil {
+		return nil, nil, false, err
+	}
+	batch, more, err := r.readBatch(ctx, filter, skip, share.Limit)
+	if err != nil {
+		share.Release()
+		return nil, nil, false, err
+	}
+	size := 0
+	for _, evt := range batch {
+		size += eventSize(evt)
+	}
+	share.Set(size)
+	return share, batch, more, nil
+}
+
+func eventSize(evt *nostr.Event) int {
+	size := len(evt.Content)
+	for _, tag := range evt.Tags { // see readBatch
+		size += 24
+		for _, value := range tag {
+			size += 24 + len(value)
+		}
+	}
+	return size
+}
+
 // readBatch reads the first events matching filter that are not in skip, up to
-// batchBytes but at least one. more says that others follow.
-func (r *Reader) readBatch(ctx context.Context, filter nostr.Filter, skip []string) (batch []*nostr.Event, more bool, err error) {
+// most bytes but at least one. more says that others follow.
+func (r *Reader) readBatch(ctx context.Context, filter nostr.Filter, skip []string, most int) (batch []*nostr.Event, more bool, err error) {
 	limit := filter.Limit
 	filter.Limit += len(skip)
 	query, args, err := r.build(ctx, filter)
@@ -123,7 +163,7 @@ func (r *Reader) readBatch(ctx context.Context, filter nostr.Filter, skip []stri
 	if skip == nil {
 		skip = []string{}
 	}
-	args = append(args, pq.Array(skip), batchBytes)
+	args = append(args, pq.Array(skip), most)
 
 	ctx, cancel := context.WithTimeout(ctx, batchTime)
 	defer cancel()

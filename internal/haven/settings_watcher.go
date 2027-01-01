@@ -6,6 +6,8 @@ import (
 	"log"
 
 	"github.com/nbd-wtf/go-nostr"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 // NIP-78 Application-Specific Data for HAVEN settings
@@ -76,19 +78,19 @@ func (w *HavenSettingsWatcher) OnEventSaved() func(context.Context, *nostr.Event
 		settings, err := w.parseSettingsEvent(event)
 		if err != nil {
 			log.Printf("HAVEN SettingsWatcher: failed to parse settings for %s: %v",
-				truncateID(event.PubKey), err)
+				logging.EventKey(event), err)
 			return
 		}
 
 		// Save to database
 		if err := w.store.SaveSettings(ctx, settings); err != nil {
 			log.Printf("HAVEN SettingsWatcher: failed to save settings for %s: %v",
-				truncateID(event.PubKey), err)
+				logging.EventKey(event), err)
 			return
 		}
 
 		log.Printf("HAVEN SettingsWatcher: synced settings for %s (blastr=%v, importer=%v)",
-			truncateID(event.PubKey), settings.BlastrEnabled, settings.ImporterEnabled)
+			logging.EventKey(event), settings.BlastrEnabled, settings.ImporterEnabled)
 	}
 }
 

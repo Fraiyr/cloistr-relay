@@ -31,7 +31,10 @@ the EOSE or the count, so the change has to be in here.
 - `responding.go`: new events are matched with the filter as `OverwriteFilter`
   left it; upstream uses the client's own.
 - `relay.go`: the `HideEvent` hook, for stored events a client may not see.
-- `goodbye.go` (ours): `SayGoodbye`, for before the process stops.
+- `adding.go`: the lookups for a deletion end when the save does, and `IsLookup`
+  tells them from a client's read.
+- `goodbye.go` (ours): `SayGoodbye`, for before the process stops, spread over
+  `GoodbyeSpread`, 3 s.
 - `listener.go`: listeners are read under the lock that guards them.
 - `handlers.go`, `listener.go`, `websocket.go`: a cancelled REQ says nothing
   more. Upstream still sends its EOSE, and a client that has reused the name
@@ -43,6 +46,8 @@ the EOSE or the count, so the change has to be in here.
   handles a kind 5 as a whole, after the write checks; without one, khatru does
   it as before. A stored deletion stops an event only if the event's own author
   signed it.
+- `handlers.go`: the log no longer names the address of a client that closed
+  unexpectedly.
 - `note.go` (ours): `Note`, the text of an OK true.
 - `negentropy.go`: a failed NIP-77 read is an error, not an empty set.
 

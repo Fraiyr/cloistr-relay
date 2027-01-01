@@ -21,6 +21,9 @@ type WebSocket struct {
 	onDropped func(string)  // the relay's OnClientDropped
 	dropOnce  sync.Once
 
+	stopping atomic.Bool  // no more messages are handled; see goodbye.go
+	saving   atomic.Int32 // EVENT messages being handled
+
 	answerRoom room
 	liveBytes  atomic.Int64
 	reading    chan struct{} // holds one for each running read; see runRead
