@@ -53,6 +53,11 @@ const (
 	readOn = 500
 )
 
+// readOnTime is for all batches of a read together, from when it has met an event
+// the client may not have. Otherwise a stranger could make the relay go through
+// somebody's whole mailbox for nothing. The time a client takes does not count.
+var readOnTime = 15 * time.Second
+
 // QueryEvents reads the stored events matching filter, newest first, a batch at
 // a time. What the client must not get (khatru.Hidden) does not count for the
 // limit.
@@ -61,7 +66,9 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 		filter.Limit = r.backend.QueryLimit
 	}
 	left := filter.Limit
+	began := time.Now()
 	share, batch, more, err := r.takeBatch(ctx, filter, nil)
+	spent := time.Since(began)
 	if err != nil {
 		return nil, err
 	}
@@ -70,6 +77,7 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 		defer close(ch)
 		defer func() { share.Release() }()
 		var last []string // ids sent whose second is the last one sent
+		metAny := false
 		for {
 			met := false
 			for _, evt := range batch {
@@ -90,6 +98,7 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 				return
 			}
 			// The next batch starts in the second this one ended in.
+			metAny = metAny || met
 			if met {
 				filter.Limit = max(left, min(4*filter.Limit, readOn))
 			} else {
@@ -106,7 +115,13 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 			}
 			filter.Until = &end
 			share.Release()
-			next, events, others, err := r.takeBatch(ctx, filter, last)
+			began, batchCtx, done := time.Now(), ctx, func() {}
+			if metAny {
+				batchCtx, done = context.WithTimeout(ctx, readOnTime-spent)
+			}
+			next, events, others, err := r.takeBatch(batchCtx, filter, last)
+			done()
+			spent += time.Since(began)
 			if err != nil {
 				khatru.FailRead(ctx, err)
 				return

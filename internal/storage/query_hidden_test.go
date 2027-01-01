@@ -3,9 +3,13 @@ package storage_test
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/fasthttp/websocket"
 	"github.com/fiatjaf/eventstore/postgresql"
 	"github.com/fiatjaf/khatru"
 	"github.com/jmoiron/sqlx"
@@ -71,5 +75,51 @@ func TestHiddenEventsDoNotShortenAnAnswer(t *testing.T) {
 		if want := min(limit, 6); len(got) != want {
 			t.Errorf("limit %d: %d events, want %d", limit, len(got), want)
 		}
+	}
+
+	// Going on has an end, and then the client is told that the read failed, not
+	// that this was all. An answer without hidden events is not touched by it.
+	relay.QueryEvents = append(relay.QueryEvents, reader.QueryEvents)
+	server := httptest.NewServer(relay)
+	defer server.Close()
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	defer func() { _ = conn.Close() }()
+	ask := func(filter nostr.Filter) (events int, end string) {
+		if err := conn.WriteJSON([]any{"REQ", "r", filter}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+			var answer []any
+			if err := conn.ReadJSON(&answer); err != nil {
+				t.Fatal(err)
+			}
+			if answer[0] != "EVENT" {
+				return events, answer[0].(string)
+			}
+			events++
+		}
+	}
+	first, open := nostr.Timestamp(second-2), nostr.Timestamp(second-1)
+	for _, tc := range []struct {
+		what   string
+		time   time.Duration
+		filter nostr.Filter
+		events int
+		end    string
+	}{
+		{"past hidden ones, in time", time.Minute, nostr.Filter{Authors: []string{author}, Until: &first, Limit: 1}, 1, "EOSE"},
+		{"past hidden ones, too long", time.Nanosecond, nostr.Filter{Authors: []string{author}, Until: &first, Limit: 1}, 0, "CLOSED"},
+		{"none hidden", time.Nanosecond, nostr.Filter{Authors: []string{author}, Since: &open, Until: &open}, 2, "EOSE"},
+	} {
+		restore := storage.SetReadOnTime(tc.time)
+		if events, end := ask(tc.filter); events != tc.events || end != tc.end {
+			t.Errorf("%s: %d events and %s, want %d and %s", tc.what, events, end, tc.events, tc.end)
+		}
+		restore()
 	}
 }
