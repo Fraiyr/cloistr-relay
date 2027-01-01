@@ -389,13 +389,33 @@ func TestPrivateProjectsAreForTheirMembers(t *testing.T) {
 	p.publish(anyone, p.sign(owner, 5, nostr.Tag{"a", "39000:" + pub(owner) + ":" + id}))
 	still("without details")
 
-	// Lists of a former owner do not count; a hand-over does not open it.
+	// A hand-over does not open it. The lists stay as they stood then, until the new
+	// owner signs one.
+	p.publish(anyone, p.sign(owner, 39000, nostr.Tag{"d", id}, nostr.Tag{"private"}),
+		p.sign(owner, 39001, nostr.Tag{"d", id}, nostr.Tag{"p", pub(admin), "add-user"}),
+		p.sign(admin, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)}))
+	backdated := p.sign(owner, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(other)})
 	p.publish(anyone, p.sign(owner, 39000, nostr.Tag{"d", id}, nostr.Tag{"private"}, nostr.Tag{"transfer-to", pub(stranger)}))
-	for reader, want := range map[string]bool{pub(stranger): false, pub(owner): true, pub(admin): true, "": true} {
-		if p.private.Hides(reader, message) != want {
-			t.Errorf("after the hand-over: hidden=%v, want %v", !want, want)
+	may := func(when string, want map[string]bool) {
+		t.Helper()
+		for reader, reads := range want {
+			if p.private.Hides(reader, byAnother(message)) == reads {
+				t.Errorf("%s: reads=%v, want %v", when, !reads, reads)
+			}
 		}
 	}
+	handedOver := map[string]bool{pub(stranger): true, pub(admin): true, pub(member): true, pub(other): false, "": false}
+	may("after the hand-over", handedOver)
+	for what, late := range map[string]*nostr.Event{"dated before the hand-over": backdated,
+		"dated after it":            p.sign(owner, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(other)}),
+		"of admins, dated after it": p.sign(owner, 39001, nostr.Tag{"d", id}, nostr.Tag{"p", pub(other), "add-user"})} {
+		if err := anyone.Publish(context.Background(), *late); err == nil {
+			t.Errorf("a list of the former owner was taken, %s", what)
+		}
+		may("after a list "+what, handedOver)
+	}
+	p.publish(anyone, p.sign(stranger, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(other)}))
+	may("after the new owner's first list", map[string]bool{pub(stranger): true, pub(other): true, pub(admin): false, pub(member): false, pub(owner): false})
 	// Only the word opens it.
 	p.publish(anyone, p.sign(stranger, 39000, nostr.Tag{"d", id}, nostr.Tag{"public"}))
 	if p.private.Hides("", message) || p.private.Hides("", label) {

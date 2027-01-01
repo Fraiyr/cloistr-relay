@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -525,8 +526,8 @@ func marked(evt *nostr.Event, mark string) bool {
 
 // whoMayRead decides about one project from its records. before says that it was
 // private: then only "public" opens it, not a missing mark or missing details.
-// Lists count from when today's owner got the project, or those of a former
-// owner would come back.
+// Lists count from when today's owner got the project; until they have signed one,
+// see listsHandedOver.
 func whoMayRead(ctx context.Context, id string, recs records, before bool) (private bool, members map[string]bool, err error) {
 	owner, since, err := resolveOwnerSince(ctx, recs, id)
 	if err != nil {
@@ -562,7 +563,7 @@ func whoMayRead(ctx context.Context, id string, recs records, before bool) (priv
 			}
 		}
 	}
-	add(latestEventFrom(recs.ofKind(KindGroupAdmins), owner, since))
+	admins := latestEventFrom(recs.ofKind(KindGroupAdmins), owner, since)
 	var counts []*nostr.Event
 	for _, evt := range recs.ofKind(KindGroupMembers) {
 		may, err := IsAuthorizedMetadataWriter(ctx, recs, id, KindGroupMembers, evt.PubKey)
@@ -573,14 +574,47 @@ func whoMayRead(ctx context.Context, id string, recs records, before bool) (priv
 			counts = append(counts, evt)
 		}
 	}
-	slices.SortFunc(counts, func(a, b *nostr.Event) int {
-		if a.CreatedAt != b.CreatedAt {
-			return int(b.CreatedAt - a.CreatedAt)
-		}
-		return strings.Compare(b.ID, a.ID)
-	})
-	if len(counts) > 0 {
-		add(counts[0])
+	list := newestOf(counts, math.MaxInt64)
+	if admins == nil && list == nil {
+		admins, list = listsHandedOver(recs, owner, since)
 	}
+	add(admins)
+	add(list)
 	return true, members, nil
+}
+
+// listsHandedOver returns the lists as they stood when owner got the project at
+// since. They count until owner has signed either list. What the former owner
+// signs later does not: it is dated later, or refused (RejectExternalMetadata),
+// whatever its date. If the newest list of that time is not by the former owner or
+// an admin of theirs, none counts, or one from before them would come back.
+func listsHandedOver(recs records, owner string, since nostr.Timestamp) (admins, members *nostr.Event) {
+	former := ""
+	for _, evt := range recs.ofKind(KindGroupMetadata) {
+		if evt.CreatedAt == since && evt.PubKey != owner && getTagValue(evt, "transfer-to") == owner {
+			former = evt.PubKey
+		}
+	}
+	if former == "" {
+		return nil, nil
+	}
+	admins = newestOf(recs.ofKind(KindGroupAdmins), since)
+	if admins != nil && admins.PubKey != former {
+		return nil, nil
+	}
+	members = newestOf(recs.ofKind(KindGroupMembers), since)
+	if members != nil && members.PubKey != former && !mayWriteMembers(admins, members.PubKey) {
+		members = nil
+	}
+	return admins, members
+}
+
+// newestOf returns the newest of events dated no later than until.
+func newestOf(events []*nostr.Event, until nostr.Timestamp) (newest *nostr.Event) {
+	for _, evt := range events {
+		if evt.CreatedAt <= until && (newest == nil || evt.CreatedAt > newest.CreatedAt || evt.CreatedAt == newest.CreatedAt && evt.ID > newest.ID) {
+			newest = evt
+		}
+	}
+	return newest
 }

@@ -234,9 +234,14 @@ func isDelegatedMemberWriter(ctx context.Context, q EventQuerier, dTag string, p
 		return false, err
 	}
 
-	adminEvent := latestEventFrom(events, owner, since)
+	return mayWriteMembers(latestEventFrom(events, owner, since), pubkey), nil
+}
+
+// mayWriteMembers says whether the admin list adminEvent lets pubkey change the
+// member list.
+func mayWriteMembers(adminEvent *nostr.Event, pubkey string) bool {
 	if adminEvent == nil {
-		return false, nil // no admin list from the owner
+		return false // no admin list from the owner
 	}
 
 	// Parse the admin list. Two tag formats exist in the wild:
@@ -254,12 +259,12 @@ func isDelegatedMemberWriter(ctx context.Context, q EventQuerier, dTag string, p
 		}
 		for i := 2; i < len(tag); i++ {
 			if memberWritePermissions[tag[i]] {
-				return true, nil
+				return true
 			}
 		}
 	}
 
-	return false, nil
+	return false
 }
 
 // queryGroupEvents fetches all events of the given kind for a d-tag.

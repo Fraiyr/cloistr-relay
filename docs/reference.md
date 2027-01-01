@@ -185,8 +185,9 @@ reader has to be in all of them.
 
 - Once private, only the word `public` from the owner opens a project again; then
   everything in it, old messages too, is open.
-- Lists count from when the owner of today got the project. After a hand-over nobody
-  but the new owner can read until they have signed the lists.
+- After a hand-over the lists stay in force as they stood then, the former owner in
+  them included, until the new owner has signed either list. From then on only the
+  new owner's lists count.
 - If the lists cannot be read at the start, the relay does not serve; later, the last
   known ones stay, and a project that was just changed is given to nobody meanwhile.
 - Who knows a project's id can find out that it is private: what they write into it
