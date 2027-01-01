@@ -13,9 +13,9 @@ func (r *Reader) FirstBatch(filter nostr.Filter) (int, error) {
 	return len(batch), err
 }
 
-// SetReadOnTime sets readOnTime for the time of a test.
-func SetReadOnTime(d time.Duration) (restore func()) {
-	before := readOnTime
-	readOnTime = d
-	return func() { readOnTime = before }
+// SetReadEnd sets the end of a read for the time of a test.
+func SetReadEnd(d time.Duration, most int) (restore func()) {
+	wasTime, wasMost := readTime, readMost
+	readTime, readMost = d, most
+	return func() { readTime, readMost = wasTime, wasMost }
 }

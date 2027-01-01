@@ -78,7 +78,7 @@ func TestHiddenEventsDoNotShortenAnAnswer(t *testing.T) {
 	}
 
 	// Going on has an end, and then the client is told that the read failed, not
-	// that this was all. An answer without hidden events is not touched by it.
+	// that this was all: in the same words whether or not anything was hidden.
 	relay.QueryEvents = append(relay.QueryEvents, reader.QueryEvents)
 	server := httptest.NewServer(relay)
 	defer server.Close()
@@ -88,7 +88,7 @@ func TestHiddenEventsDoNotShortenAnAnswer(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 	defer func() { _ = conn.Close() }()
-	ask := func(filter nostr.Filter) (events int, end string) {
+	ask := func(filter nostr.Filter) (events int, end, reason string) {
 		if err := conn.WriteJSON([]any{"REQ", "r", filter}); err != nil {
 			t.Fatal(err)
 		}
@@ -99,27 +99,43 @@ func TestHiddenEventsDoNotShortenAnAnswer(t *testing.T) {
 				t.Fatal(err)
 			}
 			if answer[0] != "EVENT" {
-				return events, answer[0].(string)
+				if answer[0] == "CLOSED" {
+					reason = answer[2].(string)
+				}
+				return events, answer[0].(string), reason
 			}
 			events++
 		}
 	}
 	first, open := nostr.Timestamp(second-2), nostr.Timestamp(second-1)
+	pastHidden := nostr.Filter{Authors: []string{author}, Until: &first, Limit: 1}
+	noneHidden := nostr.Filter{Authors: []string{author}, Since: &open, Until: &open}
+	words := map[string]bool{}
 	for _, tc := range []struct {
 		what   string
 		time   time.Duration
+		most   int
 		filter nostr.Filter
 		events int
 		end    string
 	}{
-		{"past hidden ones, in time", time.Minute, nostr.Filter{Authors: []string{author}, Until: &first, Limit: 1}, 1, "EOSE"},
-		{"past hidden ones, too long", time.Nanosecond, nostr.Filter{Authors: []string{author}, Until: &first, Limit: 1}, 0, "CLOSED"},
-		{"none hidden", time.Nanosecond, nostr.Filter{Authors: []string{author}, Since: &open, Until: &open}, 2, "EOSE"},
+		{"past hidden ones", time.Minute, 1000, pastHidden, 1, "EOSE"},
+		{"past hidden ones, too long", time.Nanosecond, 1000, pastHidden, 0, "CLOSED"},
+		{"past hidden ones, too many", time.Minute, 20, pastHidden, 0, "CLOSED"},
+		{"none hidden", time.Minute, 20, noneHidden, 2, "EOSE"},
+		{"none hidden, too long", time.Nanosecond, 1000, noneHidden, 0, "CLOSED"},
 	} {
-		restore := storage.SetReadOnTime(tc.time)
-		if events, end := ask(tc.filter); events != tc.events || end != tc.end {
+		restore := storage.SetReadEnd(tc.time, tc.most)
+		events, end, reason := ask(tc.filter)
+		if events != tc.events || end != tc.end {
 			t.Errorf("%s: %d events and %s, want %d and %s", tc.what, events, end, tc.events, tc.end)
 		}
+		if end == "CLOSED" {
+			words[reason] = true
+		}
 		restore()
+	}
+	if len(words) != 1 {
+		t.Errorf("the client can tell one end from another: %v", words)
 	}
 }
