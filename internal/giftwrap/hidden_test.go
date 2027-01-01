@@ -9,28 +9,77 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 )
 
-func TestGiftWrapsAreForTheirRecipient(t *testing.T) {
-	alice, bob := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	wrap := &nostr.Event{Kind: KindGiftWrap, PubKey: strings.Repeat("e", 64), Tags: nostr.Tags{{"p", alice}}}
-	note := &nostr.Event{Kind: 1, PubKey: bob, Tags: nostr.Tags{{"p", alice}}}
+func TestPrivateMessagesAreForThePeopleTheyName(t *testing.T) {
+	alice, bob, once := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("e", 64)
+	to := func(kind int, by string) *nostr.Event {
+		return &nostr.Event{Kind: kind, PubKey: by, Tags: nostr.Tags{{"t", "x"}, {"p", alice}}}
+	}
+	thread := &nostr.Event{Kind: 1059, PubKey: once, Tags: nostr.Tags{{"t", "x"}}}
 	for _, tc := range []struct {
-		reader string
-		evt    *nostr.Event
-		hidden bool
-	}{{alice, wrap, false}, {bob, wrap, true}, {"", wrap, true}, {"", note, false}} {
-		if got := notFor(tc.reader, tc.evt); got != tc.hidden {
-			t.Errorf("kind %d for %.4q: hidden=%v", tc.evt.Kind, tc.reader, got)
+		what         string
+		reader       string
+		evt          *nostr.Event
+		open, strict bool // hidden
+	}{
+		{"wrap, recipient", alice, to(1059, once), false, false},
+		{"wrap, another", bob, to(1059, once), true, true},
+		{"wrap, not signed in", "", to(1059, once), true, true},
+		{"second kind of wrap, not signed in", "", to(1060, once), true, true},
+		{"thread, not signed in", "", thread, false, true},
+		{"thread, signed in", bob, thread, false, true},
+		{"old message, recipient", alice, to(4, bob), false, false},
+		{"old message, author", bob, to(4, bob), false, false},
+		{"old message, another", once, to(4, bob), true, true},
+		{"note", "", to(1, bob), false, false},
+	} {
+		if got := notFor(tc.reader, tc.evt, false); got != tc.open {
+			t.Errorf("%s: hidden=%v", tc.what, got)
+		}
+		if got := notFor(tc.reader, tc.evt, true); got != tc.strict {
+			t.Errorf("%s, strict: hidden=%v", tc.what, got)
 		}
 	}
-	for _, gated := range []bool{true, false} {
+	for _, strict := range []bool{true, false} {
 		r := khatru.NewRelay()
-		RegisterHandlers(r, &Config{RequireAuthForGiftWrap: gated})
-		hidden := false
-		for _, hide := range r.HideEvent {
-			hidden = hidden || hide(context.Background(), wrap)
+		RegisterHandlers(r, &Config{RequireAuthForGiftWrap: strict})
+		if len(r.HideEvent) != 1 || len(r.PreventBroadcast) != 1 || !r.HideEvent[0](context.Background(), to(1059, once)) {
+			t.Errorf("strict=%v: not checked", strict)
 		}
-		if hidden != gated || len(r.PreventBroadcast) != len(r.HideEvent) {
-			t.Errorf("gated=%v: hidden=%v, %d live checks", gated, hidden, len(r.PreventBroadcast))
+	}
+}
+
+func TestReadsOfPrivateMessages(t *testing.T) {
+	alice, bob := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	p := func(keys ...string) nostr.TagMap { return nostr.TagMap{"p": keys} }
+	for _, tc := range []struct {
+		what   string
+		reader string
+		filter nostr.Filter
+		read   string // what the answer starts with, "" for allowed
+		count  string
+	}{
+		{"own", alice, nostr.Filter{Kinds: []int{1059}, Tags: p(alice)}, "", ""},
+		{"own, not signed in", "", nostr.Filter{Kinds: []int{1059}, Tags: p(alice)}, "auth-required", "auth-required"},
+		{"another's", bob, nostr.Filter{Kinds: []int{1059, 1060}, Tags: p(alice)}, "restricted", "restricted"},
+		{"own and another's", bob, nostr.Filter{Kinds: []int{1059}, Tags: p(alice, bob)}, "", "restricted"},
+		{"thread", "", nostr.Filter{Kinds: []int{1059}, Tags: nostr.TagMap{"t": {"x"}}}, "", ""},
+		{"wraps and notes to somebody", "", nostr.Filter{Kinds: []int{1, 1059}, Tags: p(alice)}, "", "auth-required"},
+		{"anything to somebody", "", nostr.Filter{Tags: p(alice)}, "", "auth-required"},
+		{"anything by somebody", "", nostr.Filter{Authors: []string{alice}}, "", ""},
+		{"old messages by somebody", "", nostr.Filter{Kinds: []int{4}, Authors: []string{alice}}, "auth-required", "auth-required"},
+		{"old messages by me", alice, nostr.Filter{Kinds: []int{4}, Authors: []string{alice}}, "", ""},
+		{"old messages by me to another", alice, nostr.Filter{Kinds: []int{4}, Authors: []string{alice}, Tags: p(bob)}, "", "restricted"},
+		{"all old messages", "", nostr.Filter{Kinds: []int{4}}, "auth-required", "auth-required"},
+		{"notes", "", nostr.Filter{Kinds: []int{1}, Tags: p(alice)}, "", ""},
+	} {
+		for what, ask := range map[string]struct {
+			f    func(string, nostr.Filter) (bool, string)
+			want string
+		}{"read": {refuseRead, tc.read}, "count": {refuseCountOfOthers, tc.count}} {
+			refused, msg := ask.f(tc.reader, tc.filter)
+			if refused != (ask.want != "") || !strings.HasPrefix(msg, ask.want) {
+				t.Errorf("%s of %s: %v %q, want %q", what, tc.what, refused, msg, ask.want)
+			}
 		}
 	}
 }

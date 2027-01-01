@@ -105,7 +105,6 @@ func requireAuthForRead(ctx context.Context, filter nostr.Filter) (reject bool, 
 		// Return auth-required prefix - khatru will send AUTH challenge automatically
 		return true, "auth-required: authentication required to read from this relay"
 	}
-	log.Printf("Authenticated read from %s", pubkey[:16])
 	return false, ""
 }
 
@@ -201,10 +200,10 @@ func IsAuthenticated(ctx context.Context) bool {
 }
 
 // shortKey truncates a pubkey for logging without panicking on a malformed one.
-// The previous code sliced [:16] unconditionally.
+// The previous code sliced unconditionally.
 func shortKey(pk string) string {
-	if len(pk) > 16 {
-		return pk[:16]
+	if len(pk) > 8 {
+		return pk[:8]
 	}
 	return pk
 }

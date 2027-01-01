@@ -96,7 +96,7 @@ func (h *Handler) RejectProtectedEvent() func(context.Context, *nostr.Event) (bo
 			return true, "blocked: protected events can only be published by their author"
 		}
 
-		log.Printf("NIP-70: Accepting protected event from authenticated author %s", authedPubkey[:16])
+		log.Printf("NIP-70: Accepting protected event from authenticated author %s", authedPubkey[:8])
 		return false, ""
 	}
 }

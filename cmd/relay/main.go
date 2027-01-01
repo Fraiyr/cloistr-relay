@@ -136,6 +136,7 @@ func (a *tierCounterAdapter) CountMembersByTier() (map[string]int, error) {
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
+	log.SetOutput(logging.Masked(os.Stderr))
 
 	// Load configuration
 	cfg, err := config.Load()

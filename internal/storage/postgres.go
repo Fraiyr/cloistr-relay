@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -49,7 +50,8 @@ const asyncCommitOption = "-c synchronous_commit=off"
 func newTunedConnector(dsn string, asyncCommit bool) (*pq.Connector, error) {
 	pqCfg, err := pq.NewConfig(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("parse database URL: %w", err)
+		// The error quotes the address, and with it the password.
+		return nil, errors.New("the database address cannot be parsed")
 	}
 	pqCfg.ConnectTimeout = tunedConnectTimeout
 	if asyncCommit {

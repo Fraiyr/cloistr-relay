@@ -172,8 +172,6 @@ func RegisterRelayMetrics(relay *khatru.Relay) {
 
 	// Add timing wrapper
 	relay.RejectEvent = append(relay.RejectEvent, func(ctx context.Context, event *nostr.Event) (bool, string) {
-		// Counted nowhere, not in a total either: what is missing from the sum of
-		// the kinds would be the gift wraps again.
 		if logging.IsGiftWrap(event) {
 			for _, handler := range originalRejectEvent {
 				if reject, msg := handler(ctx, event); reject {

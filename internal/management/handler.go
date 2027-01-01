@@ -56,7 +56,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	log.Printf("Management request from %s: %s", pubkey, req.Method)
+	log.Printf("Management request from %s: %s", pubkey[:min(8, len(pubkey))], req.Method)
 
 	// Dispatch to method handler
 	result, err := h.methods.Dispatch(req.Method, req.Params)

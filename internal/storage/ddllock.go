@@ -3,11 +3,12 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 // ddlLockKey is a fixed advisory lock ID used to serialize schema DDL across
@@ -37,6 +38,10 @@ type DDLLock struct {
 // The caller controls the deadline via ctx. A context without a deadline polls
 // indefinitely (not recommended in production -- use context.WithTimeout).
 func AcquireDDLLock(ctx context.Context, dbURL string) (*DDLLock, error) {
+	if _, err := pq.NewConfig(dbURL); err != nil {
+		// The error quotes the address, and with it the password.
+		return nil, errors.New("the database address cannot be parsed")
+	}
 	db, err := sql.Open("postgres", dbURL)
 	if err != nil {
 		return nil, fmt.Errorf("ddl lock connection: %w", err)

@@ -97,7 +97,7 @@ func New(cfg *Config) *Logger {
 	}
 
 	return &Logger{
-		output:    os.Stdout,
+		output:    Masked(os.Stdout),
 		level:     level,
 		component: cfg.Component,
 		useJSON:   cfg.UseJSON,

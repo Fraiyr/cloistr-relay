@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -32,7 +33,8 @@ func New(cfg *Config) (*Client, error) {
 
 	opts, err := redis.ParseURL(cfg.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid cache URL: %w", err)
+		// The error quotes the address, and with it the password.
+		return nil, errors.New("the cache address cannot be parsed")
 	}
 
 	rdb := redis.NewClient(opts)
