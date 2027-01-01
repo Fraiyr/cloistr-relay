@@ -23,6 +23,14 @@ func RequestAuth(ctx context.Context) {
 	ws.WriteJSON(nostr.AuthEnvelope{Challenge: &ws.Challenge})
 }
 
+// RequestAuthOnce is RequestAuth beside an answer, once per connection, for some
+// clients ask their user each time. Added by Cloistr.
+func RequestAuthOnce(ctx context.Context) {
+	if ws := GetConnection(ctx); ws != nil && ws.askedOnce.CompareAndSwap(false, true) {
+		RequestAuth(ctx)
+	}
+}
+
 func GetConnection(ctx context.Context) *WebSocket {
 	wsi := ctx.Value(wsKey)
 	if wsi != nil {

@@ -53,7 +53,10 @@ type PubSub struct {
 	rdb    *redis.Client
 	relay  *khatru.Relay
 	config *Config
-	podID  string // Unique identifier for this pod to avoid echo
+	// OnArrival, if set before Start, sees each event from another pod before
+	// anybody is sent it.
+	OnArrival func(*nostr.Event)
+	podID     string // Unique identifier for this pod to avoid echo
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -175,6 +178,10 @@ func (ps *PubSub) handleMessage(msg *redis.Message) {
 	// Validate event
 	if em.Event == nil {
 		return
+	}
+
+	if ps.OnArrival != nil {
+		ps.OnArrival(em.Event)
 	}
 
 	// Broadcast to local subscribers

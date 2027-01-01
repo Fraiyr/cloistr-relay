@@ -46,5 +46,6 @@ type WebSocket struct {
 	// Cloistr: the open REQs by name, under clientsMutex.
 	reads map[string]*openRead
 
-	authLock sync.Mutex
+	authLock  sync.Mutex
+	askedOnce atomic.Bool // see RequestAuthOnce
 }

@@ -16,6 +16,16 @@ type NegentropySession struct {
 	postponeClose func()
 }
 
+// EndSyncs ends all open NIP-77 sessions: they keep the ids they began with, also
+// for a client that may no longer have them. The client has to begin again.
+func (rl *Relay) EndSyncs() {
+	rl.clientsMutex.RLock()
+	defer rl.clientsMutex.RUnlock()
+	for ws := range rl.clients {
+		ws.negentropySessions.Clear()
+	}
+}
+
 func (rl *Relay) startNegentropySession(ctx context.Context, filter nostr.Filter) (*vector.Vector, error) {
 	ctx = watchRead(eventstore.SetNegentropy(ctx))
 

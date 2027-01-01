@@ -91,6 +91,9 @@ type Config struct {
 	GiftWrapEnabled     bool // Enable NIP-59 gift wrap support
 	GiftWrapRequireAuth bool // Require auth to query gift wrap events (default true)
 
+	// PrivateProjects serves projects marked private only to their members (default false)
+	PrivateProjects bool
+
 	// NIP-57 Zaps
 	ZapsEnabled         bool // Enable NIP-57 zap support
 	ZapsValidateReceipt bool // Validate zap receipt structure (default true)
@@ -470,6 +473,10 @@ func Load() (*Config, error) {
 	}
 	if gwAuth := os.Getenv("GIFTWRAP_REQUIRE_AUTH"); gwAuth == "false" || gwAuth == "0" {
 		cfg.GiftWrapRequireAuth = false
+	}
+
+	if private := os.Getenv("PRIVATE_PROJECTS"); private == "true" || private == "1" {
+		cfg.PrivateProjects = true
 	}
 
 	// NIP-57 Zaps (enabled by default)

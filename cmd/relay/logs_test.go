@@ -162,7 +162,7 @@ func TestLogsHoldNothingAboutPeople(t *testing.T) {
 		cmd.Env = append([]string{
 			"PATH=" + os.Getenv("PATH"), "LOG_LEVEL=debug", "LOG_FORMAT=json", fmt.Sprintf("RELAY_PORT=%d", port), "RELAY_URL=" + wsURL,
 			"DB_HOST=" + admin.Hostname(), "DB_PORT=" + admin.Port(), "DB_USER=" + admin.User.Username(), "DB_PASSWORD=" + password, "DB_NAME=" + name,
-			"AUTH_POLICY=auth-write", "GIFTWRAP_REQUIRE_AUTH=false", "ADMIN_PUBKEYS=" + pub(adminKey), "MAX_CONNECTIONS_PER_IP=2",
+			"AUTH_POLICY=auth-write", "GIFTWRAP_REQUIRE_AUTH=false", "ADMIN_PUBKEYS=" + pub(adminKey), "MAX_CONNECTIONS_PER_IP=2", "PRIVATE_PROJECTS=true",
 		}, env...)
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -276,13 +276,30 @@ func TestLogsHoldNothingAboutPeople(t *testing.T) {
 			t.Fatalf("kind %d refused", evt.Kind)
 		}
 	}
+	// A private project.
+	project := "tellingproject-" + pub(writer)[:16] + "-01234567"
+	details := signed(t, writer, 39000, "", nostr.Tag{"d", project}, nostr.Tag{"name", "Tellingname"}, nostr.Tag{"private"})
+	inside := signed(t, writer, 9, "tellingcontent", nostr.Tag{"h", project})
+	for _, evt := range []nostr.Event{details, inside} {
+		if !c.publish(writer, evt) {
+			t.Fatalf("kind %d refused", evt.Kind)
+		}
+	}
 	prying := dial("198.51.100.97")
+	prying.send("REQ", "h", map[string]any{"ids": []string{details.ID, inside.ID}})
+	if m := prying.answer("EVENT", "EOSE", "CLOSED"); m[0] != "EOSE" {
+		t.Errorf("a stranger asks for a private project: %v", m[0])
+	}
+	c.send("REQ", "h", map[string]any{"#h": []string{project}})
+	if m := c.answer("EVENT", "EOSE", "CLOSED"); m[0] != "EVENT" {
+		t.Errorf("its owner asks for a private project: %v", m[0])
+	}
 	prying.send("REQ", "p", map[string]any{"authors": []string{pub(writer)}, "limit": 1, "until": old.CreatedAt})
 	if m := prying.answer("EVENT", "EOSE", "CLOSED"); m[0] != "EVENT" || m[2].(map[string]any)["id"] != older.ID {
 		t.Errorf("one post from before a private message: %v, want the older post", m[0])
 	}
 	_ = prying.conn.Close()
-	named = append(named, older, old)
+	named = append(named, older, old, details, inside)
 
 	r := dial("198.51.100.99")
 	read := func(filter map[string]any) (ids []string, closed string) {
@@ -362,7 +379,7 @@ func TestLogsHoldNothingAboutPeople(t *testing.T) {
 
 	lines := strings.Split(all, "\n")
 	never := map[string]string{
-		"content": "tellingcontent", "name": "Tellingname", "mail address": "telling@mail", "file name": "tellingfile", "search": "tellingsearch", "bucket": "tellingbucket",
+		"content": "tellingcontent", "name": "Tellingname", "mail address": "telling@mail", "file name": "tellingfile", "search": "tellingsearch", "bucket": "tellingbucket", "project": "tellingproject",
 		"reason": "tellingreason", "browser": "Tellingbrowser", "cache password": "cachesecret", "database password": "dbsecret", "token": token[:20],
 		"writer's address": "203.0.113.77", "sender's address": "198.51.100.66", "reader's address": "198.51.100.99", "refused address": "192.0.2.55",
 		"addresses, shortened": "203.0.113.", "sender's, shortened": "198.51.100.",

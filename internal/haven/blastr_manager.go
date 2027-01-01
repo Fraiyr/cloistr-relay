@@ -149,7 +149,7 @@ func (m *BlastrManager) OnEventSaved() func(context.Context, *nostr.Event) {
 // handleEvent processes an event to determine if it should be broadcast
 func (m *BlastrManager) handleEvent(ctx context.Context, event *nostr.Event) {
 	// Check if the author is a member with HAVEN access
-	if m.memberStore == nil {
+	if m.memberStore == nil || KeepHere(event) {
 		return
 	}
 

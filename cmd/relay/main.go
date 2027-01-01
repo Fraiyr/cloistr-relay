@@ -75,6 +75,16 @@ func (w *relay29Wrapper) AddEvent(ctx context.Context, evt *nostr.Event) (skipBr
 	return w.Relay.AddEvent(ctx, evt)
 }
 
+// strangerQuerier reads what anybody may see.
+type strangerQuerier struct {
+	relay  *khatru.Relay
+	reader *storage.Reader
+}
+
+func (q strangerQuerier) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *nostr.Event, error) {
+	return q.reader.QueryEvents(q.relay.WithHiding(ctx), filter)
+}
+
 // eventLookupAdapter implements haven.EventLookup using the PostgreSQL backend
 type eventLookupAdapter struct {
 	db *postgresql.PostgresBackend
@@ -235,6 +245,13 @@ func main() {
 		log.Fatalf("Failed to create tombstone table: %v", err)
 	}
 
+	if cfg.PrivateProjects {
+		if err := groups.EnsurePrivateTables(rawDB); err != nil {
+			ddlLock.Close()
+			log.Fatalf("Private projects: %v", err)
+		}
+	}
+
 	// All DDL complete, release the advisory lock so other replicas can proceed.
 	ddlLock.Unlock()
 	ddlLock.Close()
@@ -317,6 +334,17 @@ func main() {
 	// Once WireReplace is registered below, this runs for NIP-09 deletions only.
 	r.DeleteEvent = append(r.DeleteEvent, storage.TombstoneOnDelete(rawDB))
 
+	// Which projects are private. FATAL on failure: without that they would be
+	// served to everybody.
+	var private *groups.Private
+	if cfg.PrivateProjects {
+		var err error
+		if private, err = groups.LoadPrivate(context.Background(), rawDB, r.EndSyncs); err != nil {
+			log.Fatalf("Private projects: %v", err)
+		}
+		haven.KeepHere = func(evt *nostr.Event) bool { return private.Hides("", evt) }
+	}
+
 	// Initialize cross-pod event pub/sub (if enabled and cache available)
 	var eventPubSub *pubsub.PubSub
 	if cacheClient != nil && cfg.EventPubSubEnabled {
@@ -324,6 +352,9 @@ func main() {
 			Enabled: true,
 		}
 		eventPubSub = pubsub.New(cacheClient.RedisClient(), r, pubsubCfg)
+		if private != nil {
+			eventPubSub.OnArrival = private.Note
+		}
 		// Register store hook to publish stored events to other pods
 		r.StoreEvent = append(r.StoreEvent, eventPubSub.CreateStoreEventHook())
 		// Register ephemeral hook to publish NIP-46 and other ephemeral events to other pods
@@ -513,6 +544,14 @@ func main() {
 			RequireAuthForGiftWrap: cfg.GiftWrapRequireAuth,
 		}
 		giftwrap.RegisterHandlers(r, gwCfg)
+	}
+
+	if private != nil {
+		private.Register(r)
+		privateCtx, stopPrivate := context.WithCancel(context.Background())
+		defer stopPrivate()
+		go private.Run(privateCtx)
+		log.Println("Private projects: served to their members only")
 	}
 
 	// Initialize NIP-57 Zaps (if enabled)
@@ -859,7 +898,7 @@ func main() {
 				IncludeReplies:   cfg.FeedIncludeReplies,
 				DefaultAlgorithm: cfg.AlgoDefault,
 			}
-			feedHandler := feeds.NewHandler(feedCfg, db)
+			feedHandler := feeds.NewHandler(feedCfg, strangerQuerier{r, storage.NewReader(db)})
 			// Connect algorithm handler if enabled
 			if algoHandler != nil {
 				feedHandler.SetAlgoHandler(algoHandler)

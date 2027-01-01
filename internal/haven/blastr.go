@@ -14,6 +14,10 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
+// KeepHere says that an event must not be sent to other relays. Set before the
+// relay serves.
+var KeepHere = func(*nostr.Event) bool { return false }
+
 // Blastr broadcasts outbox events to other relays
 // Named after the HAVEN project's "blastr" concept
 type Blastr struct {
@@ -314,6 +318,9 @@ func (b *Blastr) Stats() BlastrStats {
 // OnEventSaved returns a handler to be registered with relay.OnEventSaved
 func (b *Blastr) OnEventSaved() func(context.Context, *nostr.Event) {
 	return func(ctx context.Context, event *nostr.Event) {
+		if KeepHere(event) {
+			return
+		}
 		b.Broadcast(event)
 	}
 }

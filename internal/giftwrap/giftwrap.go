@@ -19,7 +19,6 @@ import (
 	"context"
 	"log"
 	"slices"
-	"sync"
 
 	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
@@ -258,18 +257,13 @@ func RegisterHandlers(relay *khatru.Relay, cfg *Config) *Handler {
 		relay.RejectCountFilter = append(relay.RejectCountFilter, rejectCount)
 	}
 
-	// Once per connection, for some clients ask their user each time.
-	var asked sync.Map // *khatru.WebSocket
-	relay.OnDisconnect = append(relay.OnDisconnect, func(ctx context.Context) { asked.Delete(khatru.GetConnection(ctx)) })
 	relay.RejectFilter = append(relay.RejectFilter, func(ctx context.Context, filter nostr.Filter) (bool, string) {
 		reader := khatru.GetAuthed(ctx)
 		if refused, msg := refuseRead(reader, filter); refused {
 			return true, msg // khatru asks, if that is why
 		}
-		if ws := khatru.GetConnection(ctx); ws != nil && leavesOut(reader, filter) {
-			if _, before := asked.LoadOrStore(ws, true); !before {
-				khatru.RequestAuth(ctx)
-			}
+		if leavesOut(reader, filter) {
+			khatru.RequestAuthOnce(ctx)
 		}
 		return false, ""
 	})

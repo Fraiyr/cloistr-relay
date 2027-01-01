@@ -170,6 +170,29 @@ Read in the apps' public code on 2027-01-01, not tried with each app:
 | Jumble | recognises the answer; the rest was not followed up |
 | Primal (web) | does not read from relays itself but from Primal's server; no sign-in found, so messages held here will probably not show |
 
+### Private projects
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `PRIVATE_PROJECTS` | false | Serve projects marked `private` only to their members |
+
+For projects whose details (39000) and lists (39001, 39002) people sign. Members are
+the owner, the admins and the member list, signed in (NIP-42). Everybody else is not
+given events with the project's id in an `h` tag, its details and lists, or what
+points at an event in it (deletions, reactions, reposts, comments, labels, zaps). An
+author always gets their own events. With several private projects in one event, a
+reader has to be in all of them.
+
+- Once private, only the word `public` from the owner opens a project again; then
+  everything in it, old messages too, is open.
+- Lists count from when the owner of today got the project. After a hand-over nobody
+  but the new owner can read until they have signed the lists.
+- If the lists cannot be read at the start, the relay does not serve; later, the last
+  known ones stay, and a project that was just changed is given to nobody meanwhile.
+- Who knows a project's id can find out that it is private: what they write into it
+  does not come back to another key. Who does not know it learns nothing.
+- Files are not covered, nor copies on other relays.
+
 ### Logs
 
 No line, at any level, holds passwords, tokens, names, texts, search words or

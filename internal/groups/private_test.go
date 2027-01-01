@@ -1,0 +1,386 @@
+package groups_test
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/fasthttp/websocket"
+	"github.com/fiatjaf/eventstore/postgresql"
+	"github.com/jmoiron/sqlx"
+	"github.com/nbd-wtf/go-nostr"
+	"github.com/nbd-wtf/go-nostr/nip77/negentropy"
+	"github.com/nbd-wtf/go-nostr/nip77/negentropy/storage/vector"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/config"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/groups"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/relay"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/storage"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/testdb"
+)
+
+type privateTest struct {
+	t       *testing.T
+	db      *sql.DB
+	private *groups.Private
+	url     string
+	at      nostr.Timestamp
+}
+
+func pub(key string) string { pk, _ := nostr.GetPublicKey(key); return pk }
+
+func (p *privateTest) sign(key string, kind int, tags ...nostr.Tag) *nostr.Event {
+	p.t.Helper()
+	p.at++
+	evt := &nostr.Event{Kind: kind, CreatedAt: p.at, Content: "x", Tags: tags}
+	if err := evt.Sign(key); err != nil {
+		p.t.Fatal(err)
+	}
+	return evt
+}
+
+func (p *privateTest) connect(key string) *nostr.Relay {
+	p.t.Helper()
+	conn, err := nostr.RelayConnect(context.Background(), p.url)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.t.Cleanup(func() { _ = conn.Close() })
+	if key != "" {
+		// The relay sends its challenge beside the answer to a question about projects.
+		p.ask(conn, nostr.Filter{Tags: nostr.TagMap{"h": {"none"}}})
+		if err := conn.Auth(context.Background(), func(evt *nostr.Event) error { return evt.Sign(key) }); err != nil {
+			p.t.Fatalf("sign in: %v", err)
+		}
+	}
+	return conn
+}
+
+func (p *privateTest) ask(conn *nostr.Relay, filter nostr.Filter) (ids []string) {
+	p.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sub, err := conn.Subscribe(ctx, nostr.Filters{filter})
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	defer sub.Unsub()
+	for {
+		select {
+		case evt := <-sub.Events:
+			ids = append(ids, evt.ID)
+		case <-sub.EndOfStoredEvents:
+			for len(sub.Events) > 0 {
+				ids = append(ids, (<-sub.Events).ID)
+			}
+			return ids
+		case reason := <-sub.ClosedReason:
+			p.t.Fatalf("refused: %s", reason)
+		case <-ctx.Done():
+			p.t.Fatal("no answer")
+		}
+	}
+}
+
+func (p *privateTest) publish(conn *nostr.Relay, events ...*nostr.Event) {
+	p.t.Helper()
+	for _, evt := range events {
+		if err := conn.Publish(context.Background(), *evt); err != nil {
+			p.t.Fatalf("kind %d: %v", evt.Kind, err)
+		}
+	}
+}
+
+type openedSync struct {
+	t     *testing.T
+	conn  *websocket.Conn
+	first string
+	ids   []string
+}
+
+func (s *openedSync) send(message ...any) []any {
+	s.t.Helper()
+	if err := s.conn.WriteJSON(message); err != nil {
+		s.t.Fatal(err)
+	}
+	_ = s.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for {
+		var answer []any
+		if err := s.conn.ReadJSON(&answer); err != nil {
+			s.t.Fatal(err)
+		}
+		if strings.HasPrefix(answer[0].(string), "NEG-") {
+			return answer
+		}
+	}
+}
+
+// openSync begins a sync as somebody who has no events and is not signed in.
+func (p *privateTest) openSync(filter nostr.Filter) *openedSync {
+	p.t.Helper()
+	conn, resp, err := websocket.DefaultDialer.Dial(p.url, nil)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	p.t.Cleanup(func() { _ = conn.Close() })
+	nothing := vector.New()
+	nothing.Seal()
+	neg := negentropy.New(nothing, 1<<20)
+	s := &openedSync{t: p.t, conn: conn, first: neg.Start()}
+	answer := s.send("NEG-OPEN", "s", filter, s.first)
+	if answer[0] != "NEG-MSG" {
+		p.t.Fatalf("no sync: %v", answer)
+	}
+	told := make(chan struct{})
+	go func() {
+		defer close(told)
+		for id := range neg.HaveNots {
+			s.ids = append(s.ids, id)
+		}
+	}()
+	go func() { // nothing is missing at the relay; the library wants it read
+		for range neg.Haves {
+		}
+	}()
+	if _, err := neg.Reconcile(answer[2].(string)); err != nil {
+		p.t.Fatal(err)
+	}
+	select {
+	case <-told:
+	case <-time.After(5 * time.Second):
+		p.t.Fatal("the sync did not end")
+	}
+	return s
+}
+
+func startPrivate(t *testing.T) *privateTest {
+	t.Helper()
+	admin := testdb.Open(t, "postgres://postgres:postgres@localhost:5450/nostr_test?sslmode=disable")
+	name := fmt.Sprintf("private_%d", time.Now().UnixNano())
+	if _, err := admin.Exec(`CREATE DATABASE ` + name); err != nil {
+		t.Fatal(err)
+	}
+	url := strings.Replace(testdb.URL(t, ""), "/nostr_test", "/"+name, 1)
+	t.Cleanup(func() {
+		drop, err := sql.Open("postgres", testdb.URL(t, ""))
+		if err == nil {
+			_, _ = drop.Exec(`DROP DATABASE IF EXISTS ` + name + ` WITH (FORCE)`)
+			_ = drop.Close()
+		}
+	})
+	pool, err := sqlx.Open("postgres", url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	store := &postgresql.PostgresBackend{DB: pool, QueryLimit: 1000, QueryIDsLimit: 500, QueryAuthorsLimit: 500, QueryKindsLimit: 50, QueryTagsLimit: 1000}
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("postgres", url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	if err := storage.EnsureTombstoneTable(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := groups.EnsurePrivateTables(raw); err != nil {
+		t.Fatal(err)
+	}
+	r := relay.NewRelayWithOptions(&config.Config{RelayName: "test", MaxMessageSize: 1 << 20}, store, nil, nil, nil)
+	r.Negentropy = true
+	storage.WireReplace(r, pool.DB)
+	storage.WireDeletion(r, pool.DB)
+	r.RejectEvent = append(r.RejectEvent, groups.RejectExternalMetadata("", store))
+	private, err := groups.LoadPrivate(context.Background(), raw, r.EndSyncs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private.Register(r)
+	server := httptest.NewServer(r)
+	t.Cleanup(server.Close)
+	r.ServiceURL = "ws" + strings.TrimPrefix(server.URL, "http")
+	return &privateTest{t: t, db: raw, private: private, url: r.ServiceURL, at: nostr.Now() - 1000}
+}
+
+func TestPrivateProjectsAreForTheirMembers(t *testing.T) {
+	p := startPrivate(t)
+	owner, admin, member, other, stranger := nostr.GeneratePrivateKey(), nostr.GeneratePrivateKey(), nostr.GeneratePrivateKey(), nostr.GeneratePrivateKey(), nostr.GeneratePrivateKey()
+	id := "plans-" + pub(owner)[:16] + "-01234567"
+	open := "open-" + pub(owner)[:16] + "-01234567"
+	anyone := p.connect("")
+
+	before := p.sign(member, 1)
+	details := p.sign(owner, 39000, nostr.Tag{"d", id}, nostr.Tag{"name", "Plans"}, nostr.Tag{"private"}, nostr.Tag{"closed"})
+	admins := p.sign(owner, 39001, nostr.Tag{"d", id}, nostr.Tag{"p", pub(admin), "add-user"})
+	members := p.sign(admin, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)}, nostr.Tag{"p", pub(other)})
+	message := p.sign(member, 9, nostr.Tag{"h", id})
+	gone := p.sign(member, 9, nostr.Tag{"h", id})
+	label := p.sign(member, 1985, nostr.Tag{"L", "status"}, nostr.Tag{"e", message.ID})
+	comment := p.sign(member, 1111, nostr.Tag{"A", "39000:" + pub(owner) + ":" + id})
+	deletion := p.sign(member, 5, nostr.Tag{"e", gone.ID})
+	inside := []*nostr.Event{details, admins, members, message, label, comment, deletion}
+	openDetails := p.sign(owner, 39000, nostr.Tag{"d", open}, nostr.Tag{"name", "Open"}, nostr.Tag{"public"})
+	openMessage := p.sign(member, 9, nostr.Tag{"h", open})
+	p.publish(anyone, before, details, admins, members, message, gone, label, comment, deletion, openDetails, openMessage)
+
+	both := nostr.TagMap{"h": {id, open}}
+	until := label.CreatedAt
+	questions := map[string]nostr.Filter{
+		"the project":  {Tags: nostr.TagMap{"h": {id}}},
+		"two projects": {Tags: both},
+		"its records":  {Kinds: []int{39000, 39001, 39002}, Tags: nostr.TagMap{"d": {id}}},
+		"all projects": {Kinds: []int{39000}},
+		"the member":   {Authors: []string{pub(member)}},
+		"the named":    {Kinds: []int{39002}, Tags: nostr.TagMap{"p": {pub(member)}}},
+		"everything":   {},
+	}
+	for _, evt := range inside {
+		questions[fmt.Sprintf("id of kind %d", evt.Kind)] = nostr.Filter{IDs: []string{evt.ID}}
+	}
+	all := append([]*nostr.Event{before, openDetails, openMessage}, inside...)
+	check := func(when string, readers map[string]string, seesInside bool) {
+		t.Helper()
+		for who, key := range readers {
+			conn := p.connect(key)
+			for what, filter := range questions {
+				var want []string
+				for _, evt := range all {
+					if filter.Matches(evt) && (seesInside || !slices.Contains(inside, evt)) {
+						want = append(want, evt.ID)
+					}
+				}
+				got := p.ask(conn, filter)
+				slices.Sort(got)
+				slices.Sort(want)
+				if !slices.Equal(got, want) {
+					t.Errorf("%s, %s asks for %s: %d events, want %d", when, who, what, len(got), len(want))
+				}
+				if n, _, err := conn.Count(context.Background(), nostr.Filters{filter}); err != nil || int(n) != len(want) {
+					t.Errorf("%s, %s counts %s: %d %v, want %d", when, who, what, n, err, len(want))
+				}
+			}
+		}
+	}
+	outside := map[string]string{"nobody in particular": "", "a stranger": stranger}
+	within := map[string]string{"the owner": owner, "an admin": admin, "a member": member}
+	check("private", outside, false)
+	check("private", within, true)
+	if got := p.ask(anyone, nostr.Filter{Authors: []string{pub(member)}, Limit: 1, Until: &until}); len(got) != 1 || got[0] != before.ID {
+		t.Errorf("one event before a hidden one: %d events, want the older post", len(got))
+	}
+
+	// A sync (NIP-77) names no id of theirs, and ends when a list changes.
+	sync := p.openSync(nostr.Filter{Authors: []string{pub(member)}})
+	slices.Sort(sync.ids)
+	if want := []string{before.ID, openMessage.ID}; !slices.Contains(sync.ids, want[0]) || !slices.Contains(sync.ids, want[1]) || len(sync.ids) != 2 {
+		t.Errorf("a sync tells %d ids, want 2", len(sync.ids))
+	}
+	p.publish(anyone, p.sign(admin, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)}))
+	if answer := sync.send("NEG-MSG", "s", sync.first); answer[0] != "NEG-ERROR" || answer[2] != "CLOSED" {
+		t.Errorf("an open sync goes on after a member was taken off: %v", answer[0])
+	}
+	p.publish(anyone, p.sign(admin, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)}, nostr.Tag{"p", pub(other)}))
+
+	// What a stranger writes into it comes back to themselves, and to members.
+	byStranger := p.sign(stranger, 9, nostr.Tag{"h", id})
+	p.publish(anyone, byStranger)
+	for key, want := range map[string]int{stranger: 1, member: 1, "": 0} {
+		if got := p.ask(p.connect(key), nostr.Filter{IDs: []string{byStranger.ID}}); len(got) != want {
+			t.Errorf("a stranger's own event: %d, want %d", len(got), want)
+		}
+	}
+
+	// New events, and a member who is taken off the list while connected.
+	live := func(key string) chan *nostr.Event {
+		sub, err := p.connect(key).Subscribe(context.Background(), nostr.Filters{{Tags: nostr.TagMap{"h": {id}}, Kinds: []int{7}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-sub.EndOfStoredEvents
+		return sub.Events
+	}
+	hears := func(events chan *nostr.Event) bool {
+		select {
+		case <-events:
+			return true
+		case <-time.After(700 * time.Millisecond):
+			return false
+		}
+	}
+	memberHears, otherHears, nobodyHears := live(member), live(other), live("")
+	p.publish(anyone, p.sign(owner, 7, nostr.Tag{"h", id}))
+	if !hears(memberHears) || !hears(otherHears) || hears(nobodyHears) {
+		t.Error("a new event did not go to the members and nobody else")
+	}
+	shorter := p.sign(admin, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)})
+	p.publish(anyone, shorter, p.sign(owner, 7, nostr.Tag{"h", id}))
+	if !hears(memberHears) || hears(otherHears) {
+		t.Error("after a member was taken off the list: heard by the wrong ones")
+	}
+	if got := p.ask(p.connect(other), nostr.Filter{IDs: []string{message.ID}}); len(got) != 0 {
+		t.Error("a former member reads")
+	}
+
+	// Neither details without a mark nor deleted details open it, also after a restart.
+	still := func(when string) {
+		t.Helper()
+		again, err := groups.LoadPrivate(context.Background(), p.db, func() {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, now := range map[string]*groups.Private{"running": p.private, "restarted": again} {
+			for _, evt := range []*nostr.Event{message, label, deletion} {
+				if !now.Hides("", evt) || !now.Hides(pub(stranger), evt) {
+					t.Errorf("%s, %s: kind %d is open", when, name, evt.Kind)
+				}
+			}
+		}
+	}
+	p.publish(anyone, p.sign(owner, 39000, nostr.Tag{"d", id}, nostr.Tag{"name", "Plans"}))
+	still("without a mark")
+	p.publish(anyone, p.sign(owner, 5, nostr.Tag{"a", "39000:" + pub(owner) + ":" + id}))
+	still("without details")
+
+	// Lists of a former owner do not count; a hand-over does not open it.
+	p.publish(anyone, p.sign(owner, 39000, nostr.Tag{"d", id}, nostr.Tag{"private"}, nostr.Tag{"transfer-to", pub(stranger)}))
+	for reader, want := range map[string]bool{pub(stranger): false, pub(owner): true, pub(admin): true, "": true} {
+		if p.private.Hides(reader, message) != want {
+			t.Errorf("after the hand-over: hidden=%v, want %v", !want, want)
+		}
+	}
+	// Only the word opens it.
+	p.publish(anyone, p.sign(stranger, 39000, nostr.Tag{"d", id}, nostr.Tag{"public"}))
+	if p.private.Hides("", message) || p.private.Hides("", label) {
+		t.Error("public, and still hidden")
+	}
+	p.publish(anyone, p.sign(stranger, 39000, nostr.Tag{"d", id}, nostr.Tag{"private"}), p.sign(stranger, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)}))
+	if !p.private.Hides("", message) || p.private.Hides(pub(member), message) {
+		t.Error("private again: not for its members only")
+	}
+
+	// Lists that cannot be read after a change: for nobody.
+	_ = p.db.Close()
+	p.private.Note(p.sign(stranger, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)}))
+	if !p.private.Hides(pub(member), byAnother(message)) {
+		// A member's own message stays theirs, so ask for another's.
+		t.Error("lists unreadable, and a member reads")
+	}
+	if p.private.Hides("", openMessage) {
+		t.Error("lists of one project unreadable, and an open one is closed")
+	}
+}
+
+// byAnother is evt as if somebody else had written it.
+func byAnother(evt *nostr.Event) *nostr.Event {
+	other := *evt
+	other.PubKey = strings.Repeat("f", 64)
+	return &other
+}
