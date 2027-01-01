@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/nbd-wtf/go-nostr"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 // ImporterManager manages per-user inbox importing with a shared worker pool.
@@ -329,7 +331,7 @@ func (m *ImporterManager) importFromRelay(ctx context.Context, job ImporterJob, 
 		if m.storeFunc != nil {
 			if err := m.storeFunc(ctx, event, job.UserPubkey); err != nil {
 				log.Printf("HAVEN ImporterManager: failed to store event %s: %v",
-					truncateID(event.ID), err)
+					logging.EventID(event), err)
 				errors++
 				continue
 			}

@@ -248,7 +248,7 @@ func RejectRepublishedDeletion(lookup TombstoneLookup) func(context.Context, str
 		// Retryable: connection error or per-attempt timeout (hung connection).
 		// Only retry if the request context is still alive.
 		if ctx.Err() == nil && (cause == "conn_error" || cause == "timeout") {
-			log.Printf("tombstone lookup failed for %s (retrying, cause=%s): %v", id, cause, err)
+			log.Printf("tombstone lookup failed (retrying, cause=%s): %v", cause, err)
 			deleted, err = lookupWithDeadline(ctx, lookup, id)
 			if err == nil {
 				if deleted {
@@ -260,7 +260,7 @@ func RejectRepublishedDeletion(lookup TombstoneLookup) func(context.Context, str
 		}
 
 		tombstoneLookupFailures.WithLabelValues(cause).Inc()
-		log.Printf("tombstone lookup failed for %s (cause=%s): %v", id, cause, err)
+		log.Printf("tombstone lookup failed (cause=%s): %v", cause, err)
 		return true, fmt.Sprintf("error: could not check deletion status (%s), refusing", cause)
 	}
 }

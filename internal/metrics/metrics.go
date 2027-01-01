@@ -13,6 +13,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 var (
@@ -170,6 +172,17 @@ func RegisterRelayMetrics(relay *khatru.Relay) {
 
 	// Add timing wrapper
 	relay.RejectEvent = append(relay.RejectEvent, func(ctx context.Context, event *nostr.Event) (bool, string) {
+		// Counted nowhere, not in a total either: what is missing from the sum of
+		// the kinds would be the gift wraps again.
+		if logging.IsGiftWrap(event) {
+			for _, handler := range originalRejectEvent {
+				if reject, msg := handler(ctx, event); reject {
+					return reject, msg
+				}
+			}
+			return false, ""
+		}
+
 		start := time.Now()
 		defer func() {
 			eventProcessingDuration.Observe(time.Since(start).Seconds())
@@ -190,6 +203,9 @@ func RegisterRelayMetrics(relay *khatru.Relay) {
 
 	// Track successful storage
 	relay.OnEventSaved = append(relay.OnEventSaved, func(ctx context.Context, event *nostr.Event) {
+		if logging.IsGiftWrap(event) {
+			return
+		}
 		kindStr := kindToString(event.Kind)
 		eventsStored.WithLabelValues(kindStr).Inc()
 
@@ -240,14 +256,10 @@ func kindToString(kind int) string {
 		return "repost"
 	case 7:
 		return "reaction"
-	case 13:
-		return "seal"
 	case 14:
 		return "nip17_chat"
 	case 15:
 		return "nip17_file"
-	case 1059:
-		return "gift_wrap"
 	case 9735:
 		return "zap_receipt"
 	case 10050:

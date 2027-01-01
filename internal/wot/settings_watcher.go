@@ -6,6 +6,8 @@ import (
 	"log"
 
 	"github.com/nbd-wtf/go-nostr"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 // NIP-78 Application-Specific Data
@@ -62,19 +64,19 @@ func (w *SettingsWatcher) OnEventSaved() func(context.Context, *nostr.Event) {
 		settings, err := w.parseSettingsEvent(event)
 		if err != nil {
 			log.Printf("WoT SettingsWatcher: failed to parse settings for %s: %v",
-				truncatePubkey(event.PubKey), err)
+				logging.EventKey(event), err)
 			return
 		}
 
 		// Save to database
 		if err := w.store.SaveSettings(ctx, settings); err != nil {
 			log.Printf("WoT SettingsWatcher: failed to save settings for %s: %v",
-				truncatePubkey(event.PubKey), err)
+				logging.EventKey(event), err)
 			return
 		}
 
 		log.Printf("WoT SettingsWatcher: synced settings for %s (blocked=%d, trusted=%d)",
-			truncatePubkey(event.PubKey),
+			logging.EventKey(event),
 			len(settings.BlockedPubkeys),
 			len(settings.TrustedPubkeys))
 	}

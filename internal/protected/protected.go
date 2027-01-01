@@ -15,6 +15,8 @@ import (
 
 	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 // Config holds NIP-70 configuration
@@ -76,7 +78,7 @@ func (h *Handler) RejectProtectedEvent() func(context.Context, *nostr.Event) (bo
 		}
 
 		// Protected events require special handling
-		log.Printf("NIP-70: Protected event received from %s", event.PubKey[:16])
+		log.Printf("NIP-70: Protected event received from %s", logging.EventKey(event))
 
 		// If relay doesn't accept protected events at all, reject
 		if !h.config.AllowProtectedEvents {

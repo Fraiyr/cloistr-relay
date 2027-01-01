@@ -143,6 +143,21 @@ Not used when `WRITE_AHEAD_ENABLED` is on (the write-ahead log keeps its stores)
 | `GIFTWRAP_ENABLED` | true | Enable gift wrap support |
 | `GIFTWRAP_REQUIRE_AUTH` | true | Require auth to query gift wraps |
 
+### What the relay records about private messages
+
+A gift wrap hides who wrote to whom, and when. The relay must not undo that, so:
+
+- a gift wrap leaves no line in the log and is in no count of events. One that is
+  refused is logged without its id or key;
+- messages to signers (NIP-46) and wallets (NIP-47) leave no line either;
+- connections are counted, not logged. A refused one is logged with its address
+  shortened to /24, or /48 for IPv6. Full addresses stay in memory, for the limits.
+
+What remains, honestly: the table holds events roughly in the order they came, so
+whoever has the database can tell which gift wraps came before which other events.
+Figures on connections, logins and lookups include theirs. A proxy in front of the
+relay keeps its own log, which this does not change.
+
 ### NIP-57 Zaps
 
 | Variable | Default | Description |

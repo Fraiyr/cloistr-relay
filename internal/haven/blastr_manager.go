@@ -9,6 +9,8 @@ import (
 
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/redis/go-redis/v9"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 // BlastrManager manages per-user outbox broadcasting with a shared worker pool.
@@ -209,7 +211,7 @@ func (m *BlastrManager) queueJob(job BlastrJob) {
 		m.mu.Unlock()
 		m.metrics.RecordBlastrManagerDropped(job.Tier)
 		log.Printf("HAVEN BlastrManager: queue full, dropping event %s for user %s",
-			truncateID(job.Event.ID), truncateID(job.UserPubkey))
+			logging.EventID(job.Event), truncateID(job.UserPubkey))
 	}
 }
 
@@ -288,7 +290,7 @@ func (m *BlastrManager) processJob(job BlastrJob) {
 
 	if successCount > 0 || len(failedRelays) > 0 {
 		log.Printf("HAVEN BlastrManager: broadcast event %s for %s to %d/%d relays",
-			truncateID(job.Event.ID), truncateID(job.UserPubkey), successCount, len(job.Relays))
+			logging.EventID(job.Event), truncateID(job.UserPubkey), successCount, len(job.Relays))
 	}
 }
 

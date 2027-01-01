@@ -7,13 +7,13 @@
 //
 // Relay responsibilities, in one of TWO modes:
 //
-//   RequireAuthForGiftWrap = true  (the NIP-59 recommendation)
-//     Serve a wrap only to the key named in its p tag, and only to an
-//     authenticated connection.
+//	RequireAuthForGiftWrap = true  (the NIP-59 recommendation)
+//	  Serve a wrap only to the key named in its p tag, and only to an
+//	  authenticated connection.
 //
-//   RequireAuthForGiftWrap = false (what Cloistr threads require)
-//     Treat 1059 as an ordinary kind: serve it by any tag filter, to any
-//     reader, with no login.
+//	RequireAuthForGiftWrap = false (what Cloistr threads require)
+//	  Treat 1059 as an ordinary kind: serve it by any tag filter, to any
+//	  reader, with no login.
 //
 // The second mode exists because a thread message under the bucketed-mailbox
 // design carries NO p tag at all. It is addressed to a thread key, not to a
@@ -158,34 +158,6 @@ func (h *Handler) OverwriteGiftWrapFilter() func(context.Context, *nostr.Filter)
 	}
 }
 
-// OnEventSaved logs gift wrap events for monitoring
-func (h *Handler) OnEventSaved() func(context.Context, *nostr.Event) {
-	return func(ctx context.Context, event *nostr.Event) {
-		switch event.Kind {
-		case KindSeal:
-			log.Printf("NIP-59: Seal stored from %s", event.PubKey[:8])
-		case KindGiftWrap:
-			// Deliberately NOT logging the recipient. A log line naming who
-			// received a wrap is the same metadata the design removes from the
-			// event, recorded somewhere an operator reads casually.
-			log.Printf("NIP-59: Gift wrap stored")
-		}
-	}
-}
-
-// getRecipient extracts the recipient pubkey from event tags
-func getRecipient(event *nostr.Event) string {
-	for _, tag := range event.Tags {
-		if len(tag) >= 2 && tag[0] == "p" {
-			if len(tag[1]) >= 8 {
-				return tag[1][:8] + "..."
-			}
-			return tag[1]
-		}
-	}
-	return "unknown"
-}
-
 // rejectCount refuses to count gift wraps for anyone but their recipient. A
 // filter without kinds counts them too.
 func rejectCount(ctx context.Context, filter nostr.Filter) (bool, string) {
@@ -240,8 +212,7 @@ func RegisterHandlers(relay *khatru.Relay, cfg *Config) *Handler {
 		})
 	}
 
-	// Log gift wrap events
-	relay.OnEventSaved = append(relay.OnEventSaved, handler.OnEventSaved())
+	// Nothing is logged for a gift wrap: see logging.IsPrivate.
 
 	if cfg.RequireAuthForGiftWrap {
 		log.Printf("NIP-59 gift wrap enabled: recipient-gated, auth required to query")

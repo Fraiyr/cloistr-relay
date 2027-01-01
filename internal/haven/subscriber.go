@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/nbd-wtf/go-nostr"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
 // Subscriber maintains real-time WebSocket subscriptions to import inbox events
@@ -329,7 +331,7 @@ func (s *Subscriber) processEvent(url string, rs *relaySubscription, event *nost
 
 	if err := s.storeFunc(ctx, event); err != nil {
 		log.Printf("HAVEN Subscriber: failed to store event %s from %s: %v",
-			truncateID(event.ID), url, err)
+			logging.EventID(event), url, err)
 		return
 	}
 
@@ -342,7 +344,7 @@ func (s *Subscriber) processEvent(url string, rs *relaySubscription, event *nost
 	s.metrics.RecordImporterImported()
 
 	log.Printf("HAVEN Subscriber: imported event %s (kind %d) from %s",
-		truncateID(event.ID), event.Kind, url)
+		logging.EventID(event), event.Kind, url)
 }
 
 // scheduleReconnect sets up reconnection with exponential backoff
