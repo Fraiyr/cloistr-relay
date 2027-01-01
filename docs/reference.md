@@ -153,6 +153,22 @@ as that person: gift wraps (1059, 1060), and old private messages (4), which the
 author may read too. A filter for nothing else is answered `auth-required`. An app
 that reads direct messages must sign in to the relay; Chat has to before it goes live.
 
+**For people who use other apps with this relay:** to read direct messages from here,
+your app must sign in to the relay. Most do it by themselves or ask you once; say yes.
+If messages are missing, look for "relay authentication" in the app's settings, or
+use another relay for messages.
+
+Read in the apps' public code on 2027-01-01, not tried with each app:
+
+| App | Told `auth-required` |
+|---|---|
+| Coracle, Flotilla (welshman library), 0xchat, Gossip, Nostur | signs in and repeats the read |
+| Amethyst | signs in, by rules the user sets; it may ask first |
+| Snort | signs in; repeats a refused post, for a refused read not found |
+| Damus | signs in when asked; that it repeats the refused read was not found, so messages may only come after it connects anew |
+| Jumble | recognises the answer; the rest was not followed up |
+| Primal (web) | does not read from relays itself but from Primal's server; no sign-in found, so messages held here will probably not show |
+
 ### Logs
 
 No line, at any level, holds passwords, tokens, names, texts, search words or
