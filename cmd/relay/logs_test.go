@@ -160,7 +160,7 @@ func TestLogsHoldNothingAboutPeople(t *testing.T) {
 		cmd := exec.Command(bin)
 		cmd.Stdout, cmd.Stderr = out, out
 		cmd.Env = append([]string{
-			"PATH=" + os.Getenv("PATH"), "LOG_LEVEL=debug", "LOG_FORMAT=json", fmt.Sprintf("RELAY_PORT=%d", port), "RELAY_URL=" + wsURL,
+			"PATH=" + os.Getenv("PATH"), "LOG_LEVEL=debug", fmt.Sprintf("RELAY_PORT=%d", port), "RELAY_URL=" + wsURL,
 			"DB_HOST=" + admin.Hostname(), "DB_PORT=" + admin.Port(), "DB_USER=" + admin.User.Username(), "DB_PASSWORD=" + password, "DB_NAME=" + name,
 			"AUTH_POLICY=auth-write", "GIFTWRAP_REQUIRE_AUTH=false", "ADMIN_PUBKEYS=" + pub(adminKey), "MAX_CONNECTIONS_PER_IP=2", "PRIVATE_PROJECTS=true",
 		}, env...)
@@ -404,7 +404,7 @@ func TestLogsHoldNothingAboutPeople(t *testing.T) {
 	for what, text := range map[string]string{
 		"the writer, shortened": pub(writer)[:8], "a refused event": foreign.ID[:8], "a refused connection": "192.0.2.0/24",
 		"a cache error": "cache address cannot be parsed", "a database error": "database address cannot be parsed", "a bad end": "unexpected close error",
-		"the administrator": "Management request from " + pub(adminKey)[:8], "a debug line": `"level":"debug"`,
+		"the administrator": "Management request from " + pub(adminKey)[:8], "a debug line": `"level":"DEBUG"`,
 	} {
 		if !strings.Contains(all, text) {
 			t.Errorf("not in the log: %s (%s)", what, text)

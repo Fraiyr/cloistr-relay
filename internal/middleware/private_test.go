@@ -24,8 +24,8 @@ func TestPrivateMessagesLeaveNoTrace(t *testing.T) {
 	}
 	defer func() { _ = out.Close() }()
 	stdout := os.Stdout
-	os.Stdout = out // taken by the default logger, which nothing here has used yet
-	logging.Init(&logging.Config{Level: "debug", UseJSON: true, Component: "test"})
+	os.Stdout = out // taken by Init
+	logging.Init("debug")
 	os.Stdout = stdout
 	log.SetOutput(out)
 	defer log.SetOutput(os.Stderr)

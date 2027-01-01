@@ -79,7 +79,6 @@ clients reach directly believes whatever they send.
 | `ADMIN_PUBKEYS` | - | NIP-86: Comma-separated pubkeys for management API |
 | `PPROF_ENABLED` | false | Enable pprof endpoints at /debug/pprof/ |
 | `LOG_LEVEL` | info | debug, info, warn, error |
-| `LOG_FORMAT` | json | json, text |
 
 Bans and allowlists changed through the management API take up to 30 seconds
 to reach the other relay pods; see [Ban propagation across pods](#ban-propagation-across-pods).
@@ -200,7 +199,9 @@ No line, at any level, holds passwords, tokens, names, texts, search words or
 recipients, more than 8 characters of a key or id, or a whole internet address: that
 is only in refusals, shortened to /24 or /48. Private messages and messages to
 signers and wallets have no line. Connections are counted and not logged. Everything
-is written through `logging.Masked`, which also shortens what libraries report.
+goes through the rules all our services share (cloistr-common `logsafe`), which also
+shorten what libraries report: lines with fields by `logging.Default`, as JSON with
+`time`, `level` and `msg`, and the standard `log` package by `logging.Masked`.
 
 ### NIP-57 Zaps
 

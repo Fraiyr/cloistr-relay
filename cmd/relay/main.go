@@ -155,11 +155,7 @@ func main() {
 	}
 
 	// Initialize structured logging
-	logging.Init(&logging.Config{
-		Level:     cfg.LogLevel,
-		UseJSON:   cfg.LogFormat == "json",
-		Component: "relay",
-	})
+	logging.Init(cfg.LogLevel)
 
 	// Initialize tracing
 	tracing.Init(&tracing.Config{

@@ -132,7 +132,6 @@ type Config struct {
 
 	// Logging
 	LogLevel  string // Log level: debug, info, warn, error (default: info)
-	LogFormat string // Log format: json, text (default: json)
 
 	// NIP-66 Relay Monitoring
 	NIP66Enabled       bool   // Enable NIP-66 relay discovery support
@@ -551,12 +550,8 @@ func Load() (*Config, error) {
 
 	// Logging (defaults: info level, json format)
 	cfg.LogLevel = "info"
-	cfg.LogFormat = "json"
 	if logLevel := os.Getenv("LOG_LEVEL"); logLevel != "" {
 		cfg.LogLevel = logLevel
-	}
-	if logFormat := os.Getenv("LOG_FORMAT"); logFormat != "" {
-		cfg.LogFormat = logFormat
 	}
 
 	// NIP-66 Relay Monitoring (disabled by default)

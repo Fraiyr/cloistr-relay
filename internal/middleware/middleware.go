@@ -2,24 +2,25 @@ package middleware
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/fiatjaf/khatru"
-	"github.com/nbd-wtf/go-nostr"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/clientip"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/tracing"
-	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/clientip"
+	"github.com/fiatjaf/khatru"
+	"github.com/nbd-wtf/go-nostr"
 )
 
 // rejectPrivate asks handlers about a private event. Only a refusal other than
 // "sign in first" is logged, without a name.
-func rejectPrivate(ctx context.Context, logger *logging.Logger, handlers []func(context.Context, *nostr.Event) (bool, string), event *nostr.Event) (bool, string) {
+func rejectPrivate(ctx context.Context, logger *slog.Logger, handlers []func(context.Context, *nostr.Event) (bool, string), event *nostr.Event) (bool, string) {
 	for _, handler := range handlers {
 		if reject, msg := handler(ctx, event); reject {
 			if !strings.HasPrefix(msg, "auth-required") {
-				logger.Info(ctx, "event rejected", map[string]interface{}{"kind": event.Kind, "reason": msg})
+				logger.Info("event rejected", "kind", event.Kind, "reason", msg)
 			}
 			return reject, msg
 		}
@@ -29,7 +30,7 @@ func rejectPrivate(ctx context.Context, logger *logging.Logger, handlers []func(
 
 // RegisterObservability registers logging and tracing hooks with the relay
 func RegisterObservability(relay *khatru.Relay) {
-	logger := logging.Default().WithComponent("relay")
+	logger := logging.Default()
 
 	// Connections are counted (internal/metrics). A refused one is logged, below.
 
@@ -57,12 +58,11 @@ func RegisterObservability(relay *khatru.Relay) {
 				span.SetStatus("rejected")
 				span.SetAttribute("reject.reason", msg)
 
-				logger.Info(ctx, "event rejected", map[string]interface{}{
-					"event_id":    logging.EventID(event),
-					"kind":        event.Kind,
-					"reason":      msg,
-					"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
-				})
+				logger.Info("event rejected",
+					"event_id", logging.EventID(event),
+					"kind", event.Kind,
+					"reason", msg,
+					"duration_ms", float64(time.Since(start).Microseconds())/1000.0)
 
 				return reject, msg
 			}
@@ -76,11 +76,10 @@ func RegisterObservability(relay *khatru.Relay) {
 		if logging.IsPrivate(event) {
 			return
 		}
-		logger.Debug(ctx, "event saved", map[string]interface{}{
-			"event_id": logging.EventID(event),
-			"kind":     event.Kind,
-			"pubkey":   logging.EventKey(event),
-		})
+		logger.Debug("event saved",
+			"event_id", logging.EventID(event),
+			"kind", event.Kind,
+			"pubkey", logging.EventKey(event))
 	})
 
 	// Query observability
@@ -103,11 +102,10 @@ func RegisterObservability(relay *khatru.Relay) {
 				span.SetStatus("rejected")
 				span.SetAttribute("reject.reason", msg)
 
-				logger.Info(ctx, "filter rejected", map[string]interface{}{
-					"kinds":       filter.Kinds,
-					"reason":      msg,
-					"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
-				})
+				logger.Info("filter rejected",
+					"kinds", filter.Kinds,
+					"reason", msg,
+					"duration_ms", float64(time.Since(start).Microseconds())/1000.0)
 
 				return reject, msg
 			}
@@ -123,9 +121,8 @@ func RegisterObservability(relay *khatru.Relay) {
 	relay.RejectConnection = append(relay.RejectConnection, func(r *http.Request) bool {
 		for _, handler := range originalRejectConnection {
 			if handler(r) {
-				logger.Warn(context.Background(), "connection rejected", map[string]interface{}{
-					"remote_ip":  logging.ShortAddress(clientip.FromRequest(r)),
-				})
+				logger.Warn("connection rejected",
+					"remote_ip", logging.ShortAddress(clientip.FromRequest(r)))
 				return true
 			}
 		}

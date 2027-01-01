@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -29,7 +30,7 @@ type Span struct {
 type Tracer struct {
 	serviceName string
 	enabled     bool
-	logger      *logging.Logger
+	logger      *slog.Logger
 }
 
 // Config holds tracer configuration
@@ -54,7 +55,7 @@ func Init(cfg *Config) {
 		globalTracer = &Tracer{
 			serviceName: cfg.ServiceName,
 			enabled:     cfg.Enabled,
-			logger:      logging.Default().WithComponent("tracing"),
+			logger:      logging.Default(),
 		}
 	})
 }
@@ -96,24 +97,23 @@ func (s *Span) End() {
 	duration := s.EndTime.Sub(s.StartTime)
 
 	if globalTracer != nil && globalTracer.enabled {
-		fields := map[string]interface{}{
-			"trace_id":    s.TraceID,
-			"span_id":     s.SpanID,
-			"span_name":   s.Name,
-			"duration_ms": float64(duration.Microseconds()) / 1000.0,
+		fields := []any{
+			"trace_id", s.TraceID,
+			"span_id", s.SpanID,
+			"span_name", s.Name,
+			"duration_ms", float64(duration.Microseconds()) / 1000.0,
 		}
 
 		// Add custom attributes
 		for k, v := range s.Attrs {
-			fields[k] = v
+			fields = append(fields, k, v)
 		}
 
 		if s.Status != "" {
-			fields["status"] = s.Status
+			fields = append(fields, "status", s.Status)
 		}
 
-		ctx := logging.WithRequestID(context.Background(), s.TraceID)
-		globalTracer.logger.Debug(ctx, "span completed", fields)
+		globalTracer.logger.Debug("span completed", fields...)
 	}
 }
 
