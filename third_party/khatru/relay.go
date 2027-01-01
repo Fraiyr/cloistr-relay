@@ -88,6 +88,9 @@ type Relay struct {
 	// the place to log it. Added by Cloistr, see failedread.go.
 	ReadErrorReason  func(ctx context.Context, err error) string
 	PreventBroadcast []func(ws *WebSocket, event *nostr.Event) bool
+	// OnBroadcast sees each new event, from here or from another pod, before any
+	// listener is sent it. Added by Cloistr.
+	OnBroadcast []func(event *nostr.Event)
 	// HideEvent is PreventBroadcast for stored events. Added by Cloistr.
 	HideEvent []func(ctx context.Context, event *nostr.Event) bool
 

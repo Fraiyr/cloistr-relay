@@ -32,6 +32,8 @@ type Private struct {
 	onChange func()
 
 	loading sync.Mutex // one load at a time
+	asking  sync.Mutex
+	next    *loadRun // the one that has not begun yet
 
 	mu       sync.RWMutex
 	projects map[string]map[string]bool // of each private project, who may read; nil: nobody
@@ -65,8 +67,40 @@ func LoadPrivate(ctx context.Context, db *sql.DB, onChange func()) (*Private, er
 	return p, p.load(ctx)
 }
 
+// loadRun is a load that several callers wait for.
+type loadRun struct {
+	done chan struct{}
+	err  error
+}
+
+// reload is a load that begins after the call. Calls that come while another load
+// runs share the next one, or many lists at once would each wait for their own.
+func (p *Private) reload() error {
+	p.asking.Lock()
+	run := p.next
+	if run == nil {
+		run = &loadRun{done: make(chan struct{})}
+		p.next = run
+		go func() {
+			defer close(run.done)
+			p.loading.Lock()
+			defer p.loading.Unlock()
+			p.asking.Lock()
+			p.next = nil
+			p.asking.Unlock()
+			run.err = p.loadLocked(context.Background())
+		}()
+	}
+	p.asking.Unlock()
+	<-run.done
+	return run.err
+}
+
 // Register makes r serve private projects to their members only. Call it after
-// the handlers that store and count are registered, and before the event budget.
+// the handlers that count are registered, and before the event budget.
+//
+// It adds nothing to the hooks that store: khatru takes any function there for the
+// store itself, and with a write-ahead log it is the only one.
 func (p *Private) Register(r *khatru.Relay) {
 	r.HideEvent = append(r.HideEvent, func(ctx context.Context, evt *nostr.Event) bool {
 		return p.Hides(khatru.GetAuthed(ctx), evt)
@@ -91,13 +125,12 @@ func (p *Private) Register(r *khatru.Relay) {
 		}
 		return false, ""
 	})
-	stored := func(_ context.Context, evt *nostr.Event) error {
-		p.Note(evt)
-		return nil
-	}
-	r.StoreEvent = append(r.StoreEvent, stored)
-	r.ReplaceEvent = append(r.ReplaceEvent, stored)
-	r.DeletionRequest = append(r.DeletionRequest, stored)
+	// What is hidden cannot be left out of a search's count: the difference would
+	// tell which words private events hold.
+	r.RejectCountFilter = append(r.RejectCountFilter, func(_ context.Context, filter nostr.Filter) (bool, string) {
+		return filter.Search != "", "unsupported: a search cannot be counted"
+	})
+	r.OnBroadcast = append(r.OnBroadcast, p.Note)
 }
 
 // Run keeps p up to date until ctx ends: another pod may have stored a list and
@@ -121,17 +154,32 @@ func (p *Private) Run(ctx context.Context) {
 // Note takes in an event that was just stored, here or on another pod, before
 // anybody is sent it.
 func (p *Private) Note(evt *nostr.Event) {
-	switch evt.Kind {
-	case KindGroupMetadata, KindGroupAdmins, KindGroupMembers:
-		if err := p.load(context.Background()); err != nil {
-			log.Printf("private projects: lists not read after a change: %v", err)
-			p.closeUnread(evt)
-		}
+	if nostr.IsEphemeralKind(evt.Kind) {
 		return
 	}
+	p.mu.RLock()
+	ids := p.named(evt)
+	p.mu.RUnlock()
+	if evt.Kind == KindGroupMetadata && marked(evt, "private") && !slices.Contains(ids, evt.Tags.GetD()) {
+		ids = append(ids, evt.Tags.GetD())
+	}
+	if len(ids) == 0 {
+		return // public projects and everything else
+	}
+	p.remember(evt, ids)
+	switch evt.Kind {
+	case KindGroupMetadata, KindGroupAdmins, KindGroupMembers, nostr.KindDeletion: // which may name a list
+		if err := p.reload(); err != nil {
+			log.Printf("private projects: lists not read after a change: %v", err)
+			p.closeUnread(ids)
+		}
+	}
+}
+
+func (p *Private) remember(evt *nostr.Event, ids []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, id := range p.named(evt) {
+	for _, id := range ids {
 		if slices.Contains(p.events[evt.ID], id) {
 			continue
 		}
@@ -147,13 +195,12 @@ func (p *Private) Note(evt *nostr.Event) {
 	}
 }
 
-// closeUnread shuts the project that evt changes, if it is or becomes private:
-// who may read it now is not known.
-func (p *Private) closeUnread(evt *nostr.Event) {
+// closeUnread shuts projects that are or become private: who may read them now is
+// not known.
+func (p *Private) closeUnread(ids []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	id := evt.Tags.GetD()
-	if _, private := p.projects[id]; private || marked(evt, "private") {
+	for _, id := range ids {
 		p.projects[id] = nil
 	}
 }
@@ -308,6 +355,10 @@ func (r records) ofKind(kind int) (events []*nostr.Event) {
 func (p *Private) load(ctx context.Context) error {
 	p.loading.Lock()
 	defer p.loading.Unlock()
+	return p.loadLocked(ctx)
+}
+
+func (p *Private) loadLocked(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, privateTimeout)
 	defer cancel()
 	began := time.Now()

@@ -154,6 +154,9 @@ func (rl *Relay) removeClientAndListeners(ws *WebSocket) {
 // Cloistr: adding and removing listeners moves entries about in place, so the
 // matching ones are copied under the lock. writeLive never waits for a client.
 func (rl *Relay) notifyListeners(event *nostr.Event) int {
+	for _, sees := range rl.OnBroadcast {
+		sees(event)
+	}
 	count := 0
 listenersloop:
 	for _, listener := range rl.matchingListeners(event) {

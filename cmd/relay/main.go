@@ -245,6 +245,12 @@ func main() {
 		log.Fatalf("Failed to create tombstone table: %v", err)
 	}
 
+	if cfg.PrivateProjects && cfg.WriteAheadEnabled {
+		// The log stores later, so a project would stay open for a while after it
+		// was marked private.
+		ddlLock.Close()
+		log.Fatal("PRIVATE_PROJECTS cannot be used with WRITE_AHEAD_ENABLED")
+	}
 	if cfg.PrivateProjects {
 		if err := groups.EnsurePrivateTables(rawDB); err != nil {
 			ddlLock.Close()
@@ -352,9 +358,6 @@ func main() {
 			Enabled: true,
 		}
 		eventPubSub = pubsub.New(cacheClient.RedisClient(), r, pubsubCfg)
-		if private != nil {
-			eventPubSub.OnArrival = private.Note
-		}
 		// Register store hook to publish stored events to other pods
 		r.StoreEvent = append(r.StoreEvent, eventPubSub.CreateStoreEventHook())
 		// Register ephemeral hook to publish NIP-46 and other ephemeral events to other pods

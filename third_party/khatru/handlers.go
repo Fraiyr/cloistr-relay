@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -311,7 +310,8 @@ func (rl *Relay) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 									ok = false
 									reason = "mute: no one was listening for this"
 								} else {
-									reason = "broadcasted to " + strconv.Itoa(n) + " listeners"
+									// Cloistr: not to how many; that tells who is there.
+									reason = "broadcasted"
 								}
 							}
 						}

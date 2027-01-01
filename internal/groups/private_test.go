@@ -7,11 +7,14 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/fasthttp/websocket"
 	"github.com/fiatjaf/eventstore/postgresql"
+	"github.com/fiatjaf/eventstore/slicestore"
+	"github.com/fiatjaf/khatru"
 	"github.com/jmoiron/sqlx"
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/nbd-wtf/go-nostr/nip77/negentropy"
@@ -278,13 +281,13 @@ func TestPrivateProjectsAreForTheirMembers(t *testing.T) {
 	}
 
 	// A sync (NIP-77) names no id of theirs, and ends when a list changes.
-	sync := p.openSync(nostr.Filter{Authors: []string{pub(member)}})
-	slices.Sort(sync.ids)
-	if want := []string{before.ID, openMessage.ID}; !slices.Contains(sync.ids, want[0]) || !slices.Contains(sync.ids, want[1]) || len(sync.ids) != 2 {
-		t.Errorf("a sync tells %d ids, want 2", len(sync.ids))
+	opened := p.openSync(nostr.Filter{Authors: []string{pub(member)}})
+	slices.Sort(opened.ids)
+	if want := []string{before.ID, openMessage.ID}; !slices.Contains(opened.ids, want[0]) || !slices.Contains(opened.ids, want[1]) || len(opened.ids) != 2 {
+		t.Errorf("a sync tells %d ids, want 2", len(opened.ids))
 	}
 	p.publish(anyone, p.sign(admin, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)}))
-	if answer := sync.send("NEG-MSG", "s", sync.first); answer[0] != "NEG-ERROR" || answer[2] != "CLOSED" {
+	if answer := opened.send("NEG-MSG", "s", opened.first); answer[0] != "NEG-ERROR" || answer[2] != "CLOSED" {
 		t.Errorf("an open sync goes on after a member was taken off: %v", answer[0])
 	}
 	p.publish(anyone, p.sign(admin, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)}, nostr.Tag{"p", pub(other)}))
@@ -327,6 +330,43 @@ func TestPrivateProjectsAreForTheirMembers(t *testing.T) {
 	}
 	if got := p.ask(p.connect(other), nostr.Filter{IDs: []string{message.ID}}); len(got) != 0 {
 		t.Error("a former member reads")
+	}
+
+	// The same when a list is deleted, and not only some time later.
+	p.publish(anyone, p.sign(admin, 5, nostr.Tag{"a", "39002:" + pub(admin) + ":" + id}), p.sign(owner, 7, nostr.Tag{"h", id}))
+	if hears(memberHears) {
+		t.Error("the list is deleted, and its member still hears")
+	}
+
+	// Neither a count nor the answer to a fleeting event tells what is there.
+	if n, _, err := anyone.Count(context.Background(), nostr.Filters{{Kinds: []int{9}, Search: "x"}}); err == nil {
+		t.Errorf("a search was counted: %d", n)
+	}
+	conn, resp, err := websocket.DefaultDialer.Dial(p.url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	defer func() { _ = conn.Close() }()
+	if err := conn.WriteJSON([]any{"EVENT", p.sign(stranger, 20_001, nostr.Tag{"h", id})}); err != nil {
+		t.Fatal(err)
+	}
+	var answer []any
+	if err := conn.ReadJSON(&answer); err != nil || strings.ContainsAny(fmt.Sprint(answer[3]), "0123456789") {
+		t.Errorf("the answer to a fleeting event: %v %v", answer, err)
+	}
+
+	// Many lists at once wait for a few loads, not each for its own.
+	var all30 sync.WaitGroup
+	list := p.sign(admin, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)})
+	p.publish(anyone, list)
+	for range 30 {
+		all30.Add(1)
+		go func() { defer all30.Done(); p.private.Note(list) }()
+	}
+	all30.Wait()
+	if p.private.Hides(pub(member), byAnother(message)) || !p.private.Hides(pub(other), message) {
+		t.Error("after many lists at once: open to the wrong ones")
 	}
 
 	// Neither details without a mark nor deleted details open it, also after a restart.
@@ -383,4 +423,37 @@ func byAnother(evt *nostr.Event) *nostr.Event {
 	other := *evt
 	other.PubKey = strings.Repeat("f", 64)
 	return &other
+}
+
+// With a write-ahead log nothing replaces or deletes but khatru itself, and it
+// leaves that to any hook it finds: a profile must still be saved.
+func TestPrivateProjectsLeaveStoringAlone(t *testing.T) {
+	p := startPrivate(t)
+	store := &slicestore.SliceStore{}
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	r := khatru.NewRelay()
+	r.StoreEvent = append(r.StoreEvent, store.SaveEvent)
+	r.QueryEvents = append(r.QueryEvents, store.QueryEvents)
+	r.DeleteEvent = append(r.DeleteEvent, store.DeleteEvent)
+	p.private.Register(r)
+	if len(r.StoreEvent) != 1 || len(r.ReplaceEvent) != 0 || len(r.DeletionRequest) != 0 {
+		t.Error("something was added to the hooks that store")
+	}
+	profile := p.sign(nostr.GeneratePrivateKey(), 0)
+	if _, err := r.AddEvent(context.Background(), profile); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := store.QueryEvents(context.Background(), nostr.Filter{Kinds: []int{0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := 0
+	for range ch {
+		saved++
+	}
+	if saved != 1 {
+		t.Errorf("%d profiles saved, want 1", saved)
+	}
 }

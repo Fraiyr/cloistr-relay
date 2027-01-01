@@ -191,6 +191,7 @@ reader has to be in all of them.
   known ones stay, and a project that was just changed is given to nobody meanwhile.
 - Who knows a project's id can find out that it is private: what they write into it
   does not come back to another key. Who does not know it learns nothing.
+- A COUNT with a search is refused. It cannot be used with `WRITE_AHEAD_ENABLED`.
 - Files are not covered, nor copies on other relays.
 
 ### Logs
