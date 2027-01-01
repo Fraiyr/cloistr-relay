@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"time"
 
 	"github.com/fiatjaf/eventstore/postgresql"
@@ -34,7 +35,7 @@ func NewReader(db *postgresql.PostgresBackend) *Reader {
 	// keeps one definition of what a filter means.
 	return &Reader{db: db.DB, backend: db, sql: &postgresql.PostgresBackend{
 		DB:                sqlx.NewDb(sql.OpenDB(recorder{}), "postgres"),
-		QueryLimit:        db.QueryLimit,
+		QueryLimit:        math.MaxInt32, // QueryEvents sees to db's; see readBatch
 		QueryIDsLimit:     db.QueryIDsLimit,
 		QueryAuthorsLimit: db.QueryAuthorsLimit,
 		QueryKindsLimit:   db.QueryKindsLimit,
@@ -47,14 +48,19 @@ func NewReader(db *postgresql.PostgresBackend) *Reader {
 // large a batch may be is up to readbudget.
 const (
 	batchTime = 15 * time.Second
+	// readOn is how many events a batch looks through at most to find the next
+	// ones the client may have, when it met some it may not.
+	readOn = 500
 )
 
 // QueryEvents reads the stored events matching filter, newest first, a batch at
-// a time.
+// a time. What the client must not get (khatru.Hidden) does not count for the
+// limit.
 func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *nostr.Event, error) {
 	if filter.Limit < 1 || filter.Limit > r.backend.QueryLimit {
 		filter.Limit = r.backend.QueryLimit
 	}
+	left := filter.Limit
 	share, batch, more, err := r.takeBatch(ctx, filter, nil)
 	if err != nil {
 		return nil, err
@@ -65,10 +71,18 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 		defer func() { share.Release() }()
 		var last []string // ids sent whose second is the last one sent
 		for {
+			met := false
 			for _, evt := range batch {
+				if khatru.Hidden(ctx, evt) {
+					met = true
+					continue
+				}
 				select {
 				case ch <- evt:
 				case <-ctx.Done():
+					return
+				}
+				if left--; left == 0 {
 					return
 				}
 			}
@@ -76,7 +90,11 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 				return
 			}
 			// The next batch starts in the second this one ended in.
-			filter.Limit -= len(batch)
+			if met {
+				filter.Limit = max(left, min(4*filter.Limit, readOn))
+			} else {
+				filter.Limit = left
+			}
 			end := batch[len(batch)-1].CreatedAt
 			if filter.Until == nil || *filter.Until != end {
 				last = nil
@@ -134,7 +152,7 @@ func eventSize(evt *nostr.Event) int {
 }
 
 // readBatch reads the first events matching filter that are not in skip, up to
-// most bytes but at least one. more says that others follow.
+// most bytes but at least one. more says that others may follow.
 func (r *Reader) readBatch(ctx context.Context, filter nostr.Filter, skip []string, most int) (batch []*nostr.Event, more bool, err error) {
 	limit := filter.Limit
 	filter.Limit += len(skip)
@@ -187,7 +205,7 @@ func (r *Reader) readBatch(ctx context.Context, filter nostr.Filter, skip []stri
 	}
 	// More than limit come if some of skip have been deleted meanwhile.
 	if len(batch) >= limit {
-		return batch[:limit], false, nil
+		return batch[:limit], true, nil
 	}
 	return batch, len(batch) < total, nil
 }

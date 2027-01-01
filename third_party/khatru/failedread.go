@@ -83,6 +83,24 @@ type lookupKey struct{}
 // IsLookup says that a query is the relay's own, made while it saves an event.
 func IsLookup(ctx context.Context) bool { return ctx.Value(lookupKey{}) != nil }
 
+type hidingKey struct{}
+
+// WithHiding lets the store ask Hidden while it reads for the client of ctx.
+func (rl *Relay) WithHiding(ctx context.Context) context.Context {
+	if len(rl.HideEvent) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, hidingKey{}, rl)
+}
+
+// Hidden says whether the client that ctx reads for must not get evt. A store
+// leaves those out before it applies a limit: an answer shorter than its limit
+// would otherwise tell that something was left out, and when.
+func Hidden(ctx context.Context, evt *nostr.Event) bool {
+	rl, ok := ctx.Value(hidingKey{}).(*Relay)
+	return ok && rl.hidden(ctx, evt)
+}
+
 func (rl *Relay) hidden(ctx context.Context, evt *nostr.Event) bool {
 	for _, hide := range rl.HideEvent {
 		if hide(ctx, evt) {

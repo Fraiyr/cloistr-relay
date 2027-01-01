@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -347,7 +348,6 @@ func (s *SearchBackend) QueryEvents(ctx context.Context, filter nostr.Filter) (c
 		close(ch)
 		return ch, nil
 	}
-	query, args := s.buildSearchQuery(filter, tsquery)
 	// All results are read before the first is passed on: the client may be slow
 	// to take them, and must not hold the database connection meanwhile.
 	share, err := readbudget.Pod.Take(ctx)
@@ -363,15 +363,49 @@ func (s *SearchBackend) QueryEvents(ctx context.Context, filter nostr.Filter) (c
 	client := ctx
 	ctx, cancel := context.WithTimeout(ctx, searchTime)
 	defer cancel()
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("search events: %w", err)
-	}
-
-	defer func() { _ = rows.Close() }()
+	// What the client must not get does not count for the limit, or a short
+	// answer would tell that something was left out.
+	limit := searchLimit(filter)
 	var found []*nostr.Event
 	size := 0
+	for offset, page := 0, limit; ; offset, page = offset+page, maxResults {
+		seen, full, err := s.searchPage(ctx, client, filter, tsquery, page, offset, limit, share.Limit, &found, &size)
+		if err != nil {
+			return nil, err
+		}
+		if full || seen < page {
+			break
+		}
+	}
+	share.Set(size)
+	passedOn = true
+	ch := make(chan *nostr.Event)
+	go func() {
+		defer close(ch)
+		defer share.Release()
+		for _, event := range found {
+			select {
+			case ch <- event:
+			case <-client.Done():
+				return
+			}
+		}
+	}()
+	return ch, nil
+}
+
+// searchPage adds to found what client may have of the page of results from
+// offset on. seen is how many results it looked at. full says that there are
+// enough: limit events, or most bytes.
+func (s *SearchBackend) searchPage(ctx, client context.Context, filter nostr.Filter, tsquery string, page, offset, limit, most int, found *[]*nostr.Event, size *int) (seen int, full bool, err error) {
+	query, args := s.buildSearchQuery(filter, tsquery, page, offset)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return 0, false, fmt.Errorf("search events: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
+		seen++
 		var (
 			id        string
 			pubkey    string
@@ -403,32 +437,23 @@ func (s *SearchBackend) QueryEvents(ctx context.Context, filter nostr.Filter) (c
 			Sig:       sig,
 		}
 
+		if khatru.Hidden(client, event) {
+			continue
+		}
 		// The best matches come first, so the rest is what matters least.
-		if size += len(content) + tagsSize(tags); size > share.Limit && len(found) > 0 {
-			log.Printf("NIP-50 search: more than %d bytes found, stopped after %d results", share.Limit, len(found))
-			cancel()
-			break
+		if *size += len(content) + tagsSize(tags); *size > most && len(*found) > 0 {
+			log.Printf("NIP-50 search: more than %d bytes found, stopped after %d results", most, len(*found))
+			return seen, true, nil
 		}
-		found = append(found, event)
-	}
-	if err := rows.Err(); err != nil && size <= share.Limit {
-		return nil, fmt.Errorf("read search results: %w", err)
-	}
-	share.Set(size)
-	passedOn = true
-	ch := make(chan *nostr.Event)
-	go func() {
-		defer close(ch)
-		defer share.Release()
-		for _, event := range found {
-			select {
-			case ch <- event:
-			case <-client.Done():
-				return
-			}
+		*found = append(*found, event)
+		if len(*found) == limit {
+			return seen, true, nil
 		}
-	}()
-	return ch, nil
+	}
+	if err := rows.Err(); err != nil {
+		return seen, false, fmt.Errorf("read search results: %w", err)
+	}
+	return seen, false, nil
 }
 
 // tagsSize is what tags take in memory: some 24 bytes each, and for each value.
@@ -446,7 +471,17 @@ func tagsSize(tags nostr.Tags) int {
 // searchTime is for the whole search.
 const searchTime = 15 * time.Second
 
-func (s *SearchBackend) buildSearchQuery(filter nostr.Filter, tsquery string) (string, []any) {
+// maxResults is how many results one search gives at most.
+const maxResults = 100
+
+func searchLimit(filter nostr.Filter) int {
+	if filter.Limit > 0 && filter.Limit < maxResults {
+		return filter.Limit
+	}
+	return maxResults
+}
+
+func (s *SearchBackend) buildSearchQuery(filter nostr.Filter, tsquery string, limit, offset int) (string, []any) {
 	var conditions []string
 	var args []any
 	argNum := 1
@@ -490,15 +525,11 @@ func (s *SearchBackend) buildSearchQuery(filter nostr.Filter, tsquery string) (s
 		SELECT id, pubkey, created_at, kind, tags, content, sig
 		FROM event
 		WHERE ` + strings.Join(conditions, " AND ") + `
-		ORDER BY ts_rank(search_tsv, to_tsquery('english', $1)) DESC
+		ORDER BY ts_rank(search_tsv, to_tsquery('english', $1)) DESC, id
 	`
 
-	limit := 100
-	if filter.Limit > 0 && filter.Limit < limit {
-		limit = filter.Limit
-	}
-	query += " LIMIT $" + strconv.Itoa(argNum)
-	args = append(args, limit)
+	query += " LIMIT $" + strconv.Itoa(argNum) + " OFFSET $" + strconv.Itoa(argNum+1)
+	args = append(args, limit, offset)
 
 	return query, args
 }

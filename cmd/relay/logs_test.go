@@ -259,6 +259,31 @@ func TestLogsHoldNothingAboutPeople(t *testing.T) {
 		}
 		_ = mixed.conn.Close()
 	}
+	// A short answer must not tell that something was left out: an older post and,
+	// after it, a private message and a second post the author asked to be found by.
+	older := signed(t, writer, 1, "tellingcontent, older")
+	older.CreatedAt -= 100
+	if err := older.Sign(writer); err != nil {
+		t.Fatal(err)
+	}
+	old := signed(t, writer, 4, "sealed?iv=x", nostr.Tag{"p", pub(reader)})
+	old.CreatedAt -= 50
+	if err := old.Sign(writer); err != nil {
+		t.Fatal(err)
+	}
+	for _, evt := range []nostr.Event{older, old} {
+		if !c.publish(writer, evt) {
+			t.Fatalf("kind %d refused", evt.Kind)
+		}
+	}
+	prying := dial("198.51.100.97")
+	prying.send("REQ", "p", map[string]any{"authors": []string{pub(writer)}, "limit": 1, "until": old.CreatedAt})
+	if m := prying.answer("EVENT", "EOSE", "CLOSED"); m[0] != "EVENT" || m[2].(map[string]any)["id"] != older.ID {
+		t.Errorf("one post from before a private message: %v, want the older post", m[0])
+	}
+	_ = prying.conn.Close()
+	named = append(named, older, old)
+
 	r := dial("198.51.100.99")
 	read := func(filter map[string]any) (ids []string, closed string) {
 		r.send("REQ", "r", filter)
