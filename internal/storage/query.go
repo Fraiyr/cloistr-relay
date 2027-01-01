@@ -47,16 +47,20 @@ func NewReader(db *postgresql.PostgresBackend) *Reader {
 // client takes it: a few slow clients would otherwise hold the whole pool. How
 // large a batch may be is up to readbudget.
 const (
-	batchTime = 15 * time.Second
 	// readOn is how many events a batch looks through at most to find the next
 	// ones the client may have, when it met some it may not.
 	readOn = 500
 )
 
-// readOnTime is for all batches of a read together, from when it has met an event
-// the client may not have. Otherwise a stranger could make the relay go through
-// somebody's whole mailbox for nothing. The time a client takes does not count.
-var readOnTime = 15 * time.Second
+// The end of a whole read, all its batches together: what the database may take,
+// and how many events may be looked at. Otherwise a stranger could make the relay
+// go through somebody's whole mailbox for nothing. It holds for every read and the
+// client is told the same each time, or it would tell that something was hidden.
+// The time a client takes does not count.
+var (
+	readTime = 15 * time.Second
+	readMost = 20_000
+)
 
 // QueryEvents reads the stored events matching filter, newest first, a batch at
 // a time. What the client must not get (khatru.Hidden) does not count for the
@@ -66,9 +70,8 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 		filter.Limit = r.backend.QueryLimit
 	}
 	left := filter.Limit
-	began := time.Now()
-	share, batch, more, err := r.takeBatch(ctx, filter, nil)
-	spent := time.Since(began)
+	looked, spent := 0, time.Duration(0)
+	share, batch, more, err := r.takeBatch(ctx, filter, nil, &spent)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +80,6 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 		defer close(ch)
 		defer func() { share.Release() }()
 		var last []string // ids sent whose second is the last one sent
-		metAny := false
 		for {
 			met := false
 			for _, evt := range batch {
@@ -97,13 +99,16 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 			if !more {
 				return
 			}
-			// The next batch starts in the second this one ended in.
-			metAny = metAny || met
+			if looked += len(batch); looked >= readMost {
+				khatru.FailRead(ctx, fmt.Errorf("read events: %d looked at: %w", looked, context.DeadlineExceeded))
+				return
+			}
 			if met {
 				filter.Limit = max(left, min(4*filter.Limit, readOn))
 			} else {
 				filter.Limit = left
 			}
+			// The next batch starts in the second this one ended in.
 			end := batch[len(batch)-1].CreatedAt
 			if filter.Until == nil || *filter.Until != end {
 				last = nil
@@ -115,13 +120,7 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 			}
 			filter.Until = &end
 			share.Release()
-			began, batchCtx, done := time.Now(), ctx, func() {}
-			if metAny {
-				batchCtx, done = context.WithTimeout(ctx, readOnTime-spent)
-			}
-			next, events, others, err := r.takeBatch(batchCtx, filter, last)
-			done()
-			spent += time.Since(began)
+			next, events, others, err := r.takeBatch(ctx, filter, last, &spent)
 			if err != nil {
 				khatru.FailRead(ctx, err)
 				return
@@ -133,8 +132,9 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 }
 
 // takeBatch is readBatch with the memory for it, which the caller releases once
-// the batch has been passed on.
-func (r *Reader) takeBatch(ctx context.Context, filter nostr.Filter, skip []string) (*readbudget.Share, []*nostr.Event, bool, error) {
+// the batch has been passed on. spent is what the database took for the whole read;
+// waiting for memory does not count.
+func (r *Reader) takeBatch(ctx context.Context, filter nostr.Filter, skip []string, spent *time.Duration) (*readbudget.Share, []*nostr.Event, bool, error) {
 	var share *readbudget.Share
 	var err error
 	if khatru.IsLookup(ctx) {
@@ -142,7 +142,11 @@ func (r *Reader) takeBatch(ctx context.Context, filter nostr.Filter, skip []stri
 	} else if share, err = readbudget.Pod.Take(ctx); err != nil {
 		return nil, nil, false, err
 	}
+	began := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, readTime-*spent)
+	defer cancel()
 	batch, more, err := r.readBatch(ctx, filter, skip, share.Limit)
+	*spent += time.Since(began)
 	if err != nil {
 		share.Release()
 		return nil, nil, false, err
@@ -198,8 +202,6 @@ func (r *Reader) readBatch(ctx context.Context, filter nostr.Filter, skip []stri
 	}
 	args = append(args, pq.Array(skip), most)
 
-	ctx, cancel := context.WithTimeout(ctx, batchTime)
-	defer cancel()
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, false, fmt.Errorf("query events: %w", err)
