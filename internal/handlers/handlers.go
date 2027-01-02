@@ -12,6 +12,7 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/config"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/metrics"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/named"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/ratelimit"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readbudget"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readturns"
@@ -28,6 +29,8 @@ type RateLimitExemptChecker interface {
 // exemptChecker, when non-nil, is consulted for dynamic (DB-backed) rate-limit exemptions
 // in addition to the static env-var list.
 func RegisterHandlers(relay *khatru.Relay, cfg *config.Config, useDistributedRateLimit bool, exemptChecker RateLimitExemptChecker) {
+	named.Register(relay)
+
 	// Reject events based on custom policies
 	relay.RejectEvent = append(relay.RejectEvent, rejectInvalidEvents)
 

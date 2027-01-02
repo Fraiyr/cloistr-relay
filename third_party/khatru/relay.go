@@ -88,6 +88,9 @@ type Relay struct {
 	// the place to log it. Added by Cloistr, see failedread.go.
 	ReadErrorReason  func(ctx context.Context, err error) string
 	PreventBroadcast []func(ws *WebSocket, event *nostr.Event) bool
+	// PreventListener is PreventBroadcast by what the listener asked for. Added by
+	// Cloistr.
+	PreventListener []func(filter nostr.Filter, event *nostr.Event) bool
 	// HideEvent is PreventBroadcast for stored events. Added by Cloistr.
 	HideEvent []func(ctx context.Context, event *nostr.Event) bool
 

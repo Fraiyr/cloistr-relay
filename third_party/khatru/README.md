@@ -30,7 +30,8 @@ the EOSE or the count, so the change has to be in here.
 - `relay.go`: `MaxReads`, `MaxRunningReads` and `MaxFilters`.
 - `responding.go`: new events are matched with the filter as `OverwriteFilter`
   left it; upstream uses the client's own.
-- `relay.go`: the `HideEvent` hook, for stored events a client may not see.
+- `relay.go`: the `HideEvent` hook, for stored events a client may not see, and
+  `PreventListener`, for live ones that a client may not get by what it asked for.
 - `adding.go`: the lookups for a deletion end when the save does, and `IsLookup`
   tells them from a client's read.
 - `goodbye.go` (ours): `SayGoodbye`, for before the process stops, spread over
