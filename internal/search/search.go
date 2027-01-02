@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readbudget"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readturns"
 )
 
 var DefaultSearchKinds = []int{1, 11, 1111, 30023}
@@ -360,6 +361,11 @@ func (s *SearchBackend) QueryEvents(ctx context.Context, filter nostr.Filter) (c
 			share.Release()
 		}
 	}()
+	done, err := readturns.Pod.Take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	client := ctx
 	ctx, cancel := context.WithTimeout(ctx, searchTime)
 	defer cancel()

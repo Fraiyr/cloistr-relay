@@ -12,6 +12,8 @@ import (
 	"github.com/fiatjaf/eventstore/postgresql"
 	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readturns"
 )
 
 // answerFailedReads decides what a client hears when a read fails: never EOSE
@@ -34,6 +36,9 @@ func readErrorReason(_ context.Context, err error) string {
 		if errors.Is(err, refused) {
 			return "invalid: " + refused.Error()
 		}
+	}
+	if errors.Is(err, readturns.ErrBusy) { // counted there
+		return "rate-limited: too many questions from your address at once; try again in a moment"
 	}
 	id := make([]byte, 4)
 	_, _ = rand.Read(id)

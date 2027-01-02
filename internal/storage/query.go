@@ -18,6 +18,7 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readbudget"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readturns"
 )
 
 // Reader reads events like PostgresBackend.QueryEvents, but tells khatru when
@@ -134,7 +135,7 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 
 // takeBatch is readBatch with the memory for it, which the caller releases once
 // the batch has been passed on. spent is what the database took for the whole read;
-// waiting for memory does not count.
+// waiting for memory or for a turn does not count.
 func (r *Reader) takeBatch(ctx context.Context, filter nostr.Filter, skip []string, spent *time.Duration) (*readbudget.Share, []*nostr.Event, bool, error) {
 	var share *readbudget.Share
 	var err error
@@ -143,10 +144,18 @@ func (r *Reader) takeBatch(ctx context.Context, filter nostr.Filter, skip []stri
 	} else if share, err = readbudget.Pod.Take(ctx); err != nil {
 		return nil, nil, false, err
 	}
+	done := func() {}
+	if !khatru.IsLookup(ctx) {
+		if done, err = readturns.Pod.Take(ctx); err != nil {
+			share.Release()
+			return nil, nil, false, err
+		}
+	}
 	began := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, readTime-*spent)
 	defer cancel()
 	batch, more, err := r.readBatch(ctx, filter, skip, share.Limit)
+	done()
 	*spent += time.Since(began)
 	if err != nil {
 		share.Release()
@@ -230,6 +239,13 @@ func (r *Reader) readBatch(ctx context.Context, filter nostr.Filter, skip []stri
 
 // CountEvents counts the stored events matching filter.
 func (r *Reader) CountEvents(ctx context.Context, filter nostr.Filter) (int64, error) {
+	done, err := readturns.Pod.Take(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer done()
+	ctx, cancel := context.WithTimeout(ctx, readTime)
+	defer cancel()
 	n, err := r.backend.CountEvents(ctx, filter)
 	if errors.Is(err, postgresql.EmptyTagSet) {
 		return 0, nil
