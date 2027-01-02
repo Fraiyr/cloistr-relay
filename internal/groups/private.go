@@ -3,11 +3,13 @@ package groups
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -469,10 +471,23 @@ func (p *Private) loadLocked(ctx context.Context, only []string) error {
 		id := evt.Tags.GetD()
 		byID[id] = append(byID[id], evt)
 	}
+	signed := map[string]nostr.Timestamp{}
+	var broken error
+	if err := p.pairs(ctx, `SELECT id, since::text FROM group_lists_signed WHERE $1::text[] IS NULL OR id = ANY($1)`, func(id, since string) {
+		at, err := strconv.ParseInt(since, 10, 64)
+		broken = errors.Join(broken, err)
+		signed[id] = nostr.Timestamp(at)
+	}, pq.Array(only)); err != nil || broken != nil {
+		return errors.Join(err, broken)
+	}
 	projects := map[string]map[string]bool{}
 	var opened []string
 	for id, recs := range byID {
-		private, members, err := whoMayRead(ctx, id, recs, known[id])
+		lastSigned, noted := signed[id]
+		if !noted {
+			lastSigned = NotSigned
+		}
+		private, members, err := whoMayRead(ctx, id, recs, known[id], lastSigned)
 		if err != nil {
 			return err
 		}
@@ -743,7 +758,7 @@ func marked(evt *nostr.Event, mark string) bool {
 // private: then only "public" opens it, not a missing mark or missing details.
 // Lists count from when today's owner got the project; until they have signed one,
 // see listsHandedOver.
-func whoMayRead(ctx context.Context, id string, recs records, before bool) (private bool, members map[string]bool, err error) {
+func whoMayRead(ctx context.Context, id string, recs records, before bool, signed nostr.Timestamp) (private bool, members map[string]bool, err error) {
 	owner, since, err := resolveOwnerSince(ctx, recs, id)
 	if err != nil {
 		return true, nil, err
@@ -790,7 +805,7 @@ func whoMayRead(ctx context.Context, id string, recs records, before bool) (priv
 		}
 	}
 	list := newestOf(counts, math.MaxInt64)
-	if admins == nil && list == nil {
+	if admins == nil && list == nil && signed != since {
 		admins, list = listsHandedOver(recs, owner, since)
 	}
 	add(admins)

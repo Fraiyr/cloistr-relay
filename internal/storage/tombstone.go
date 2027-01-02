@@ -18,6 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/fault"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/groups"
 )
 
 // Tombstones record the ids of events this relay has deleted, so a saved copy
@@ -74,6 +75,10 @@ var tombstoneLookupFailures = promauto.NewCounterVec(prometheus.CounterOpts{
 func EnsureTombstoneTable(db *sql.DB) error {
 	if _, err := db.Exec(tombstoneDDL); err != nil {
 		return fmt.Errorf("create deleted_event table: %w", err)
+	}
+	// Deleting and replacing the lists of a group reads and writes this one too.
+	if _, err := db.Exec(groups.SignedTable); err != nil {
+		return fmt.Errorf("create group_lists_signed table: %w", err)
 	}
 	return nil
 }

@@ -447,8 +447,21 @@ func TestPrivateProjectsAreForTheirMembers(t *testing.T) {
 		t.Error("a list that still counts is gone")
 	}
 	may("after the former owner asked to delete their list", handedOver)
+	first := p.sign(stranger, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(other)})
+	p.publish(anyone, first)
+	theirs := map[string]bool{pub(stranger): true, pub(other): true, pub(admin): false, pub(member): false, pub(owner): false}
+	may("after the new owner's first list", theirs)
+	// They may delete it, and even so the lists from before never count again.
+	p.publish(anyone, p.sign(stranger, 5, nostr.Tag{"e", first.ID}))
+	onlyOwner := map[string]bool{pub(stranger): true, pub(other): false, pub(admin): false, pub(member): false, pub(owner): false}
+	may("after the new owner deleted it again", onlyOwner)
+	if again, err := groups.LoadPrivate(context.Background(), p.db, func() {}); err != nil {
+		t.Fatal(err)
+	} else if !again.Hides(pub(member), byAnother(message)) || again.Hides(pub(stranger), message) {
+		t.Error("the same after a restart: open to the wrong ones")
+	}
 	p.publish(anyone, p.sign(stranger, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(other)}))
-	may("after the new owner's first list", map[string]bool{pub(stranger): true, pub(other): true, pub(admin): false, pub(member): false, pub(owner): false})
+	may("after the new owner signed anew", theirs)
 	if stored(ownersList) != 0 {
 		t.Error("the new owner has signed a list, and the former owner's is not deleted as asked")
 	}
@@ -476,6 +489,13 @@ func TestPrivateProjectsAreForTheirMembers(t *testing.T) {
 	onReaction := p.sign(member, 1111, nostr.Tag{"E", reaction.ID})
 	p.publish(anyone, lateMessage, reaction, onReaction, p.sign(owner, 39000, nostr.Tag{"d", late}, nostr.Tag{"private"}))
 	p.until("what points at it is found", func() bool { return p.private.Hides("", onReaction) })
+	p.until("and written down, for the counts", func() bool {
+		var n int
+		if err := p.db.QueryRow(`SELECT count(*) FROM private_event WHERE id = $1`, onReaction.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 1
+	})
 	for _, evt := range []*nostr.Event{lateMessage, reaction, onReaction} {
 		if got := p.ask(anyone, nostr.Filter{IDs: []string{evt.ID}}); len(got) != 0 {
 			t.Errorf("made private later: kind %d is open", evt.Kind)

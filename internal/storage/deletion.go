@@ -237,11 +237,30 @@ func StoreDeletion(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 	return nil
 }
 
+// noteSigned writes down that evt, a list just stored in tx, is signed by an owner
+// who got the group from somebody: see groups.SignedTable.
+func noteSigned(ctx context.Context, tx *sql.Tx, evt *nostr.Event) error {
+	of, _, err := groupRecords(ctx, tx, evt.Tags.GetD())
+	if err != nil {
+		return err
+	}
+	since, yes, err := groups.SignedSince(ctx, of, evt)
+	if err != nil || !yes {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO group_lists_signed VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET since = EXCLUDED.since`, evt.Tags.GetD(), int64(since))
+	return err
+}
+
 // deleteWaiting deletes the lists of evt's group that their authors have asked to
 // delete while they still counted, if evt, a list just stored in tx, has put an end
 // to that.
 func deleteWaiting(ctx context.Context, tx *sql.Tx, evt *nostr.Event) error {
 	id := evt.Tags.GetD()
+	of, signed, err := groupRecords(ctx, tx, id)
+	if err != nil {
+		return err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT id, kind, pubkey FROM event l
 		WHERE kind IN (39001, 39002) AND tagvalues && ARRAY['d:' || $1] AND pubkey <> $2 AND EXISTS (
 			SELECT 1 FROM event x WHERE x.kind = 5 AND x.pubkey = l.pubkey AND (x.tagvalues && ARRAY['e:' || l.id]
@@ -265,13 +284,9 @@ func deleteWaiting(ctx context.Context, tx *sql.Tx, evt *nostr.Event) error {
 	if err := rows.Err(); err != nil || len(asked) == 0 {
 		return err
 	}
-	of, err := groupRecords(ctx, tx, id)
-	if err != nil {
-		return err
-	}
 	var ids []string
 	for _, l := range asked {
-		counts, err := groups.StillCounts(ctx, of, id, l.kind, l.author)
+		counts, err := groups.StillCounts(ctx, of, id, l.kind, l.author, signed)
 		if err != nil {
 			return err
 		}
@@ -348,32 +363,37 @@ func findTargets(ctx context.Context, tx *sql.Tx, evt *nostr.Event, names named)
 		if t.list == 0 {
 			continue
 		}
-		of, err := groupRecords(ctx, tx, t.group)
+		of, signed, err := groupRecords(ctx, tx, t.group)
 		if err != nil {
 			return nil, err
 		}
-		if targets[i].keep, err = groups.StillCounts(ctx, of, t.group, t.list, evt.PubKey); err != nil {
+		if targets[i].keep, err = groups.StillCounts(ctx, of, t.group, t.list, evt.PubKey, signed); err != nil {
 			return nil, err
 		}
 	}
 	return targets, nil
 }
 
-// groupRecords reads the details and lists of the group id.
-func groupRecords(ctx context.Context, tx *sql.Tx, id string) (records []*nostr.Event, err error) {
+// groupRecords reads the details and lists of the group id, and what is noted in
+// groups.SignedTable.
+func groupRecords(ctx context.Context, tx *sql.Tx, id string) (records []*nostr.Event, signed nostr.Timestamp, err error) {
+	signed = groups.NotSigned
+	if err := tx.QueryRowContext(ctx, `SELECT since FROM group_lists_signed WHERE id = $1`, id).Scan((*int64)(&signed)); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT id, pubkey, created_at, kind, tags FROM event WHERE kind IN (39000, 39001, 39002) AND tagvalues && ARRAY['d:' || $1]`, id)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var evt nostr.Event
 		var at int64
 		if err := rows.Scan(&evt.ID, &evt.PubKey, &at, &evt.Kind, &evt.Tags); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		evt.CreatedAt = nostr.Timestamp(at)
 		records = append(records, &evt)
 	}
-	return records, rows.Err()
+	return records, signed, rows.Err()
 }

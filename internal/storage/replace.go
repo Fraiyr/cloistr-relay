@@ -172,6 +172,9 @@ func ReplaceEvent(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 		return eventstore.ErrDupEvent
 	}
 	if evt.Kind == groups.KindGroupAdmins || evt.Kind == groups.KindGroupMembers {
+		if err := noteSigned(ctx, tx, evt); err != nil {
+			return fmt.Errorf("note a signed list: %w", err)
+		}
 		if err := deleteWaiting(ctx, tx, evt); err != nil {
 			return fmt.Errorf("delete lists of a former owner: %w", err)
 		}
