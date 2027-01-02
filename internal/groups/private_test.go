@@ -406,7 +406,9 @@ func TestPrivateProjectsAreForTheirMembers(t *testing.T) {
 	// owner signs one.
 	p.publish(anyone, p.sign(owner, 39000, nostr.Tag{"d", id}, nostr.Tag{"private"}),
 		p.sign(owner, 39001, nostr.Tag{"d", id}, nostr.Tag{"p", pub(admin), "add-user"}),
-		p.sign(admin, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)}))
+		p.sign(admin, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)}, nostr.Tag{"p", pub(other)}))
+	ownersList := p.sign(owner, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)})
+	p.publish(anyone, ownersList)
 	backdated := p.sign(owner, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(other)})
 	p.publish(anyone, p.sign(owner, 39000, nostr.Tag{"d", id}, nostr.Tag{"private"}, nostr.Tag{"transfer-to", pub(stranger)}))
 	may := func(when string, want map[string]bool) {
@@ -427,6 +429,9 @@ func TestPrivateProjectsAreForTheirMembers(t *testing.T) {
 		}
 		may("after a list "+what, handedOver)
 	}
+	// Without the newest list the admin's older one would count, with one more in it.
+	p.publish(anyone, p.sign(owner, 5, nostr.Tag{"a", "39002:" + pub(owner) + ":" + id}), p.sign(owner, 5, nostr.Tag{"e", ownersList.ID}))
+	may("after the former owner deleted their list", handedOver)
 	p.publish(anyone, p.sign(stranger, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(other)}))
 	may("after the new owner's first list", map[string]bool{pub(stranger): true, pub(other): true, pub(admin): false, pub(member): false, pub(owner): false})
 	// Only the word opens it.
@@ -601,8 +606,18 @@ func TestALongChainHoldsNobodyUp(t *testing.T) {
 			t.Errorf("%s took %v", what, took)
 		}
 	}
+	// Production has two pods on one database.
+	second, err := groups.LoadPrivate(context.Background(), p.db, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go second.Run(ctx)
 	began := time.Now()
-	quickly("marking it private", p.sign(owner, 39000, nostr.Tag{"d", id}, nostr.Tag{"private"}))
+	details := p.sign(owner, 39000, nostr.Tag{"d", id}, nostr.Tag{"private"})
+	quickly("marking it private", details)
+	second.Note(details)
 	other := "other-" + pub(owner)[:16] + "-01234567"
 	message := p.sign(owner, 9, nostr.Tag{"h", other})
 	quickly("another project", message, p.sign(owner, 39000, nostr.Tag{"d", other}, nostr.Tag{"private"}))
@@ -613,6 +628,12 @@ func TestALongChainHoldsNobodyUp(t *testing.T) {
 	last := &nostr.Event{Kind: 7, PubKey: "b", Tags: nostr.Tags{{"e", chained(length)}}}
 	p.until("the end of the chain is hidden", func() bool { return p.private.Hides("", last) })
 	t.Logf("a chain of %d was followed in %v", length, time.Since(began))
+	p.until("the same on the second pod", func() bool { return second.Hides("", last) })
+	for _, n := range []int{1, length / 3, length / 2, length - 1} {
+		if !second.Hides("", &nostr.Event{Kind: 7, PubKey: "b", Tags: nostr.Tags{{"e", chained(n)}}}) {
+			t.Errorf("link %d is open on the second pod", n)
+		}
+	}
 
 	// The same when it was cut off halfway, and the relay started anew.
 	if _, err := p.db.Exec(`DELETE FROM private_event WHERE project = $1 AND id > $2`, id, chained(length/2)); err != nil {
@@ -625,8 +646,6 @@ func TestALongChainHoldsNobodyUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
 	go again.Run(ctx)
 	p.until("the end of a chain that was cut off is hidden after a restart", func() bool { return again.Hides("", last) })
 }

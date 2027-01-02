@@ -192,12 +192,8 @@ func (p *Private) Run(ctx context.Context) {
 			all = false
 		}
 		if all {
-			err := p.load(ctx)
-			if err == nil {
-				err = p.refresh(ctx)
-			}
-			if err != nil {
-				log.Printf("private projects: not read, what was known last stays: %v", err)
+			if err := p.load(ctx); err != nil {
+				log.Printf("private projects: lists not read, the last known ones stay: %v", err)
 				retry = time.After(privateRetry)
 				continue
 			}
@@ -566,6 +562,9 @@ func (p *Private) refresh(ctx context.Context) error {
 // of projects made public. An event that names its project is hidden without it;
 // it is for what only points at one, and for counting. It may take long and nobody
 // waits for it. more says that it has not finished; where to go on is in the table.
+//
+// Every pod does it, and they share the table: what another has found first is
+// taken over from there at the end, which comes after collectFor at the latest.
 func (p *Private) collect(ctx context.Context) (more bool) {
 	p.collecting.Lock()
 	defer p.collecting.Unlock()
@@ -618,6 +617,9 @@ func (p *Private) collect(ctx context.Context) (more bool) {
 			}
 		}
 	}
+	if err := p.refresh(ctx); err != nil {
+		failed(err)
+	}
 	return len(ids) > 0 || again
 }
 
@@ -645,8 +647,7 @@ func (p *Private) lookAgain(ctx context.Context) error {
 // learnPointing keeps the events that have one of tags as belonging to the project
 // id, and still to be followed.
 func (p *Private) learnPointing(ctx context.Context, id string, tags []string) error {
-	return p.learn(ctx, id, `INSERT INTO private_event SELECT id, $1 FROM event WHERE tagvalues && $2 AND kind = ANY($3)
-		ON CONFLICT DO NOTHING RETURNING id, ''`, id, pq.Array(tags), pq.Array(pointing))
+	return p.learn(ctx, id, `tagvalues && $2 AND kind = ANY($3)`, pq.Array(tags), pq.Array(pointing))
 }
 
 // collectNamed writes down the events that name the project id themselves.
@@ -661,12 +662,16 @@ func (p *Private) collectNamed(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return p.learn(ctx, id, `INSERT INTO private_event SELECT id, $1 FROM event WHERE tagvalues && $2 OR (kind BETWEEN 39000 AND 39003 AND tagvalues && ARRAY['d:' || $1])
-		ON CONFLICT DO NOTHING RETURNING id, ''`, id, pq.Array(tags))
+	return p.learn(ctx, id, `tagvalues && $2 OR (kind BETWEEN 39000 AND 39003 AND tagvalues && ARRAY['d:' || $1])`, pq.Array(tags))
 }
 
-// learn runs a query that returns events of the project id, and keeps them.
-func (p *Private) learn(ctx context.Context, id, query string, args ...any) error {
+// learn writes down the events that meet condition as belonging to the project id
+// ($1), and keeps them, also those that another pod has written down already.
+func (p *Private) learn(ctx context.Context, id, condition string, args ...any) error {
+	query := `WITH found AS MATERIALIZED (SELECT id FROM event WHERE ` + condition + `),
+		added AS (INSERT INTO private_event SELECT id, $1 FROM found ON CONFLICT DO NOTHING)
+		SELECT id, '' FROM found`
+	args = append([]any{id}, args...)
 	ctx, cancel := context.WithTimeout(ctx, privateTimeout)
 	defer cancel()
 	var found []string

@@ -69,7 +69,10 @@ func (a address) name() string { return fmt.Sprintf("a %d:%s", a.kind, a.d) }
 type target struct {
 	id   string
 	name string
-	keep bool // a hand-over: see groups.IsHandOver
+	keep bool // a hand-over, or a list from before one: see groups.IsHandOver, HandedOverFrom
+
+	list  int    // its kind, if it is a list of a group
+	group string // and which
 }
 
 // outcome tells the author what became of the names, or "" if all are deleted.
@@ -250,7 +253,11 @@ func findTargets(ctx context.Context, tx *sql.Tx, evt *nostr.Event, names named)
 			_ = json.Unmarshal(tagsj, &tags)
 			if name := nameOf(id, kind, tags); names.all[name] {
 				handOver := groups.IsHandOver(&nostr.Event{Kind: kind, PubKey: evt.PubKey, Tags: tags})
-				targets = append(targets, target{id: id, name: name, keep: handOver})
+				t := target{id: id, name: name, keep: handOver}
+				if kind == groups.KindGroupAdmins || kind == groups.KindGroupMembers {
+					t.list, t.group = kind, tags.GetD()
+				}
+				targets = append(targets, t)
 			}
 		}
 		return rows.Err()
@@ -263,7 +270,7 @@ func findTargets(ctx context.Context, tx *sql.Tx, evt *nostr.Event, names named)
 	}
 	if len(names.ids) > 0 {
 		byID := func(id string, _ int, _ nostr.Tags) string { return idName(id) }
-		if err := collect(byID, `SELECT id, kind, CASE WHEN kind = 39000 THEN tags ELSE '[]' END FROM event WHERE id = ANY($1) AND pubkey = $2 AND kind <> 5`,
+		if err := collect(byID, `SELECT id, kind, CASE WHEN kind BETWEEN 39000 AND 39002 THEN tags ELSE '[]' END FROM event WHERE id = ANY($1) AND pubkey = $2 AND kind <> 5`,
 			pq.Array(names.ids), evt.PubKey); err != nil {
 			return nil, err
 		}
@@ -280,5 +287,36 @@ func findTargets(ctx context.Context, tx *sql.Tx, evt *nostr.Event, names named)
 			return nil, err
 		}
 	}
+	for i, t := range targets {
+		if t.list == 0 {
+			continue
+		}
+		of, err := groupRecords(ctx, tx, t.group)
+		if err != nil {
+			return nil, err
+		}
+		if targets[i].keep, err = groups.HandedOverFrom(ctx, of, t.group, t.list, evt.PubKey); err != nil {
+			return nil, err
+		}
+	}
 	return targets, nil
+}
+
+// groupRecords reads what says who owns the group id and who its admins are.
+func groupRecords(ctx context.Context, tx *sql.Tx, id string) (records []*nostr.Event, err error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, pubkey, created_at, kind, tags FROM event WHERE kind IN (39000, 39001) AND tagvalues && ARRAY['d:' || $1]`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var evt nostr.Event
+		var at int64
+		if err := rows.Scan(&evt.ID, &evt.PubKey, &at, &evt.Kind, &evt.Tags); err != nil {
+			return nil, err
+		}
+		evt.CreatedAt = nostr.Timestamp(at)
+		records = append(records, &evt)
+	}
+	return records, rows.Err()
 }
