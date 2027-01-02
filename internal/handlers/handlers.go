@@ -29,8 +29,6 @@ type RateLimitExemptChecker interface {
 // exemptChecker, when non-nil, is consulted for dynamic (DB-backed) rate-limit exemptions
 // in addition to the static env-var list.
 func RegisterHandlers(relay *khatru.Relay, cfg *config.Config, useDistributedRateLimit bool, exemptChecker RateLimitExemptChecker) {
-	named.Register(relay)
-
 	// Reject events based on custom policies
 	relay.RejectEvent = append(relay.RejectEvent, rejectInvalidEvents)
 
@@ -99,6 +97,7 @@ func RegisterHandlers(relay *khatru.Relay, cfg *config.Config, useDistributedRat
 	if err != nil {
 		log.Fatalf("MAX_CONNECTIONS_EXEMPT: %v", err)
 	}
+	named.Register(relay, limit.Ours)
 	readbudget.Pod.Address = limit.Address
 	readturns.Pod.Most = cfg.MaxQueriesPerIP
 	readturns.Pod.Client = func(ctx context.Context) (string, any) {
