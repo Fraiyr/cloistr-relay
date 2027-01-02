@@ -142,7 +142,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out interfac
 
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("lightning: LNbits %s %s returned %d: %s", method, path, resp.StatusCode, string(respBody))
+		return fmt.Errorf("lightning: LNbits %s %s returned %d", method, path, resp.StatusCode) // not its words: they end in the log
 	}
 	if out != nil {
 		if err := json.Unmarshal(respBody, out); err != nil {

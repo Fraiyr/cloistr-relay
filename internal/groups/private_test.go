@@ -99,6 +99,16 @@ func (p *privateTest) publish(conn *nostr.Relay, events ...*nostr.Event) {
 	}
 }
 
+// until waits for what is done beside the answer.
+func (p *privateTest) until(what string, done func() bool) {
+	p.t.Helper()
+	for began := time.Now(); !done(); time.Sleep(20 * time.Millisecond) {
+		if time.Since(began) > 15*time.Second {
+			p.t.Fatalf("still not: %s", what)
+		}
+	}
+}
+
 type openedSync struct {
 	t     testing.TB
 	conn  *websocket.Conn
@@ -207,6 +217,9 @@ func startPrivate(t testing.TB) *privateTest {
 		t.Fatal(err)
 	}
 	private.Register(r)
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	go private.Run(ctx)
 	server := httptest.NewServer(r)
 	t.Cleanup(server.Close)
 	r.ServiceURL = "ws" + strings.TrimPrefix(server.URL, "http")
@@ -432,6 +445,7 @@ func TestPrivateProjectsAreForTheirMembers(t *testing.T) {
 	reaction := p.sign(member, 7, nostr.Tag{"e", lateMessage.ID})
 	onReaction := p.sign(member, 1111, nostr.Tag{"E", reaction.ID})
 	p.publish(anyone, lateMessage, reaction, onReaction, p.sign(owner, 39000, nostr.Tag{"d", late}, nostr.Tag{"private"}))
+	p.until("what points at it is found", func() bool { return p.private.Hides("", onReaction) })
 	for _, evt := range []*nostr.Event{lateMessage, reaction, onReaction} {
 		if got := p.ask(anyone, nostr.Filter{IDs: []string{evt.ID}}); len(got) != 0 {
 			t.Errorf("made private later: kind %d is open", evt.Kind)
@@ -497,6 +511,62 @@ func TestPrivateProjectsLeaveStoringAlone(t *testing.T) {
 	}
 }
 
+// Anybody can build a chain of events that each point at the one before. Following
+// it must come to its end, and neither a list nor another project waits for that.
+func TestALongChainHoldsNobodyUp(t *testing.T) {
+	p := startPrivate(t)
+	owner, member := nostr.GeneratePrivateKey(), nostr.GeneratePrivateKey()
+	const length = 600
+	chained := func(n int) string { return fmt.Sprintf("%064x", n) }
+	id := "chain-" + pub(owner)[:16] + "-01234567"
+	if _, err := p.db.Exec(`INSERT INTO event (id, pubkey, created_at, kind, tags, content, sig)
+		SELECT lpad(to_hex(n), 64, '0'), $1, 1600000000 + n, CASE WHEN n = 0 THEN 9 ELSE 7 END,
+			jsonb_build_array(CASE WHEN n = 0 THEN jsonb_build_array('h', $2::text) ELSE jsonb_build_array('e', lpad(to_hex(n - 1), 64, '0')) END), '+', ''
+		FROM generate_series(0, $3::int) n`, pub(nostr.GeneratePrivateKey()), id, length); err != nil {
+		t.Fatal(err)
+	}
+	conn := p.connect("")
+	quickly := func(what string, events ...*nostr.Event) {
+		t.Helper()
+		began := time.Now()
+		p.publish(conn, events...)
+		if took := time.Since(began); took > listsAreQuick {
+			t.Errorf("%s took %v", what, took)
+		}
+	}
+	began := time.Now()
+	quickly("marking it private", p.sign(owner, 39000, nostr.Tag{"d", id}, nostr.Tag{"private"}))
+	other := "other-" + pub(owner)[:16] + "-01234567"
+	message := p.sign(owner, 9, nostr.Tag{"h", other})
+	quickly("another project", message, p.sign(owner, 39000, nostr.Tag{"d", other}, nostr.Tag{"private"}))
+	quickly("its list", p.sign(owner, 39002, nostr.Tag{"d", other}, nostr.Tag{"p", pub(member)}))
+	if !p.private.Hides("", message) || p.private.Hides(pub(member), message) {
+		t.Error("the other project is not for its members")
+	}
+	last := &nostr.Event{Kind: 7, PubKey: "b", Tags: nostr.Tags{{"e", chained(length)}}}
+	p.until("the end of the chain is hidden", func() bool { return p.private.Hides("", last) })
+	t.Logf("a chain of %d was followed in %v", length, time.Since(began))
+
+	// The same when it was cut off halfway, and the relay started anew.
+	if _, err := p.db.Exec(`DELETE FROM private_event WHERE project = $1 AND id > $2`, id, chained(length/2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.db.Exec(`UPDATE private_event SET followed = false WHERE project = $1 AND id = $2`, id, chained(length/2)); err != nil {
+		t.Fatal(err)
+	}
+	again, err := groups.LoadPrivate(context.Background(), p.db, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go again.Run(ctx)
+	p.until("the end of a chain that was cut off is hidden after a restart", func() bool { return again.Hides("", last) })
+}
+
+// listsAreQuick is generous, for a busy test machine.
+const listsAreQuick = 2 * time.Second
+
 // What private events cost: go test -run xxx -bench Private ./internal/groups
 func BenchmarkPrivate(b *testing.B) {
 	p := startPrivate(b)
@@ -513,7 +583,13 @@ func BenchmarkPrivate(b *testing.B) {
 	conn := p.connect("")
 	began := time.Now()
 	p.publish(conn, p.sign(owner, 39000, nostr.Tag{"d", id}, nostr.Tag{"private"}))
-	b.Logf("200,000 events, 150,000 of them private: marking it private took %v", time.Since(began))
+	marked := time.Since(began)
+	for n := 0; n < 150_000; time.Sleep(50 * time.Millisecond) {
+		if err := p.db.QueryRow(`SELECT count(*) FROM private_event WHERE followed`).Scan(&n); err != nil {
+			b.Fatal(err)
+		}
+	}
+	fmt.Printf("200,000 events, 150,000 of them private: marked in %v, all collected after %v\n", marked, time.Since(began))
 	timed := func(what string, do func()) {
 		b.Run(what, func(b *testing.B) {
 			for b.Loop() {
@@ -535,7 +611,7 @@ func BenchmarkPrivate(b *testing.B) {
 	list := p.sign(owner, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(owner)})
 	p.publish(conn, list)
 	timed("one list", func() { p.private.Note(list) })
-	timed("everything, as once a minute", func() {
+	timed("a start, with everything known", func() {
 		if _, err := groups.LoadPrivate(context.Background(), p.db, func() {}); err != nil {
 			b.Fatal(err)
 		}

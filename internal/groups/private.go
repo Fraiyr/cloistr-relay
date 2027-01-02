@@ -32,20 +32,33 @@ type Private struct {
 	// onChange is called when somebody may have lost access.
 	onChange func()
 
-	loading sync.Mutex // one load at a time
+	loading sync.Mutex // one load of the lists at a time
 	asking  sync.Mutex
 	next    *loadRun // the one that has not begun yet
 
 	mu       sync.RWMutex
 	projects map[string]map[string]bool // of each private project, who may read; nil: nobody
 	events   map[string][]string        // of each event in one, the projects, also once deleted
-	noted    map[string]time.Time       // when an event was added that a running load may miss
+	noted    map[string]time.Time       // when an event was added that a running refresh may miss
+	opened   []string                   // projects made public, whose events are still written down
+
+	wake chan struct{} // for Run: there is something to collect
 }
 
 const (
 	privateRefresh = time.Minute
 	privateRetry   = 5 * time.Second
 	privateTimeout = 20 * time.Second
+
+	// listWait is how long an event waits for the lists it changes. After that the
+	// project is shut until they are read, and what comes after is not held up.
+	listWait = time.Second
+
+	// followAtOnce is from how many events one step of collecting begins.
+	followAtOnce = 1000
+	// collectFor is after how long collecting looks whether other projects have
+	// become private meanwhile.
+	collectFor = 5 * time.Second
 )
 
 // EnsurePrivateTables creates what Private remembers: which projects were
@@ -53,19 +66,33 @@ const (
 // belong to them, since a deletion still names its event when that is gone.
 func EnsurePrivateTables(db *sql.DB) error {
 	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS private_project (id text PRIMARY KEY);
-		CREATE TABLE IF NOT EXISTS private_event (id text NOT NULL, project text NOT NULL, PRIMARY KEY (id, project));
-		CREATE INDEX IF NOT EXISTS private_event_project ON private_event (project)`)
+		CREATE TABLE IF NOT EXISTS private_event (id text NOT NULL, project text NOT NULL, followed boolean NOT NULL DEFAULT false, PRIMARY KEY (id, project));
+		CREATE INDEX IF NOT EXISTS private_event_project ON private_event (project);
+		CREATE INDEX IF NOT EXISTS private_event_open ON private_event (project) WHERE NOT followed`)
 	if err != nil {
 		return fmt.Errorf("create private project tables: %w", err)
 	}
 	return nil
 }
 
-// LoadPrivate reads which projects are private. The relay must not serve
-// without it. onChange is called when somebody may have lost access.
+// LoadPrivate reads which projects are private, for whom, and which events are
+// known to belong to them. The relay must not serve without it. onChange is called
+// when somebody may have lost access. Run has to run while the relay serves.
 func LoadPrivate(ctx context.Context, db *sql.DB, onChange func()) (*Private, error) {
-	p := &Private{db: db, onChange: onChange, noted: map[string]time.Time{}}
-	return p, p.load(ctx)
+	p := &Private{db: db, onChange: onChange, noted: map[string]time.Time{}, wake: make(chan struct{}, 1)}
+	if err := p.load(ctx); err != nil {
+		return nil, err
+	}
+	if err := p.refresh(ctx); err != nil {
+		return nil, err
+	}
+	// Most often there is nothing new to find. If it is much, Run goes on with it.
+	ctx, cancel := context.WithTimeout(ctx, privateTimeout)
+	defer cancel()
+	if p.collect(ctx) {
+		p.wakeRun()
+	}
+	return p, nil
 }
 
 // loadRun is a load of some projects that several callers wait for.
@@ -78,8 +105,9 @@ type loadRun struct {
 // reload is a load of the projects ids that begins after the call. Calls that come
 // while another load runs share the next one, or many lists at once would each
 // wait for their own.
-func (p *Private) reload(ids []string) error {
+func (p *Private) reload(ids []string) *loadRun {
 	p.asking.Lock()
+	defer p.asking.Unlock()
 	run := p.next
 	if run == nil {
 		run = &loadRun{done: make(chan struct{})}
@@ -95,9 +123,7 @@ func (p *Private) reload(ids []string) error {
 		}()
 	}
 	run.ids = append(run.ids, ids...)
-	p.asking.Unlock()
-	<-run.done
-	return run.err
+	return run
 }
 
 // Register makes r serve private projects to their members only. Call it after
@@ -138,20 +164,42 @@ func (p *Private) Register(r *khatru.Relay) {
 }
 
 // Run keeps p up to date until ctx ends: another pod may have stored a list and
-// its message got lost.
+// its message got lost. It also collects the events of projects made private.
 func (p *Private) Run(ctx context.Context) {
-	wait := privateRefresh
+	every := time.NewTicker(privateRefresh)
+	defer every.Stop()
+	retry := make(<-chan time.Time)
 	for {
+		all := true
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-every.C:
+		case <-retry:
+		case <-p.wake:
+			all = false
 		}
-		wait = privateRefresh
-		if err := p.load(ctx); err != nil {
-			log.Printf("private projects: lists not read, the last known ones stay: %v", err)
-			wait = privateRetry
+		if all {
+			err := p.load(ctx)
+			if err == nil {
+				err = p.refresh(ctx)
+			}
+			if err != nil {
+				log.Printf("private projects: not read, what was known last stays: %v", err)
+				retry = time.After(privateRetry)
+				continue
+			}
 		}
+		if p.collect(ctx) {
+			p.wakeRun()
+		}
+	}
+}
+
+func (p *Private) wakeRun() {
+	select {
+	case p.wake <- struct{}{}:
+	default: // it will look anyway
 	}
 }
 
@@ -173,9 +221,17 @@ func (p *Private) Note(evt *nostr.Event) {
 	p.remember(evt, ids)
 	switch evt.Kind {
 	case KindGroupMetadata, KindGroupAdmins, KindGroupMembers, nostr.KindDeletion: // which may name a list
-		if err := p.reload(ids); err != nil {
-			log.Printf("private projects: lists not read after a change: %v", err)
+		run := p.reload(ids)
+		select {
+		case <-run.done:
+			if run.err != nil {
+				log.Printf("private projects: lists not read after a change: %v", run.err)
+				p.closeUnread(ids)
+			}
+		case <-time.After(listWait):
+			log.Printf("private projects: lists not read in time after a change")
 			p.closeUnread(ids)
+			p.reload(ids) // begins after closing, so it opens them again
 		}
 	}
 }
@@ -193,7 +249,7 @@ func (p *Private) remember(evt *nostr.Event, ids []string) {
 			ctx, cancel := context.WithTimeout(context.Background(), privateTimeout)
 			defer cancel()
 			if _, err := p.db.ExecContext(ctx, `INSERT INTO private_event VALUES ($1, $2) ON CONFLICT DO NOTHING`, evt.ID, id); err != nil {
-				log.Printf("private projects: an event was not noted: %v", err) // the next load does it
+				log.Printf("private projects: an event was not noted: %v", err) // collect does it
 			}
 		}()
 	}
@@ -357,23 +413,19 @@ func (r records) ofKind(kind int) (events []*nostr.Event) {
 	return events
 }
 
-// load reads everything anew and takes it over whole, or not at all.
+// load reads the lists of all projects anew and takes them over whole, or not at
+// all.
 func (p *Private) load(ctx context.Context) error {
 	p.loading.Lock()
 	defer p.loading.Unlock()
 	return p.loadLocked(ctx, nil)
 }
 
-// pointers finds what points at the events of project $1, one step further each
-// time it is run. Later ones are noted as they come.
-const pointers = `INSERT INTO private_event SELECT e.id, $1 FROM private_event p JOIN event e
-	ON e.tagvalues && ARRAY['e:' || p.id, 'E:' || p.id] AND e.kind = ANY($2) WHERE p.project = $1 ON CONFLICT DO NOTHING`
-
-// loadLocked is load, of the projects only or of all if that is nil.
+// loadLocked is load, of the projects only or of all if that is nil. It does not
+// touch their events, which may be many: changes wait for it.
 func (p *Private) loadLocked(ctx context.Context, only []string) error {
 	ctx, cancel := context.WithTimeout(ctx, privateTimeout)
 	defer cancel()
-	began := time.Now()
 
 	known := map[string]bool{}
 	which, tags := ``, []string(nil)
@@ -399,29 +451,28 @@ func (p *Private) loadLocked(ctx context.Context, only []string) error {
 		id := evt.Tags.GetD()
 		byID[id] = append(byID[id], evt)
 	}
-	projects, events := map[string]map[string]bool{}, map[string][]string{}
+	projects := map[string]map[string]bool{}
+	var opened []string
 	for id, recs := range byID {
 		private, members, err := whoMayRead(ctx, id, recs, known[id])
 		if err != nil {
 			return err
 		}
-		if !private {
-			if known[id] {
-				if _, err := p.db.ExecContext(ctx, `WITH gone AS (DELETE FROM private_event WHERE project = $1) DELETE FROM private_project WHERE id = $1`, id); err != nil {
-					return err
-				}
+		change := ``
+		switch {
+		case private && !known[id]:
+			change = `INSERT INTO private_project VALUES ($1) ON CONFLICT DO NOTHING`
+		case !private && known[id]:
+			change = `DELETE FROM private_project WHERE id = $1`
+			opened = append(opened, id)
+		}
+		if change != "" {
+			if _, err := p.db.ExecContext(ctx, change, id); err != nil {
+				return err
 			}
-			continue
 		}
-		projects[id] = members
-		if known[id] && only != nil {
-			continue // a change of its lists; its events are known
-		}
-		if err := p.collect(ctx, id, recs, !known[id]); err != nil {
-			return err
-		}
-		if err := p.pairs(ctx, `SELECT id, project FROM private_event WHERE project = $1`, func(evt, project string) { events[evt] = append(events[evt], project) }, id); err != nil {
-			return err
+		if private {
+			projects[id] = members
 		}
 	}
 
@@ -433,37 +484,25 @@ func (p *Private) loadLocked(ctx context.Context, only []string) error {
 			}
 		}
 	}
-	lost := false
+	lost, added := false, false
 	for id, members := range projects {
 		before, was := p.projects[id]
 		if !was {
-			lost = true
+			lost, added = true, true
 		}
 		for member := range before {
 			lost = lost || !members[member]
 		}
 	}
-	for id, at := range p.noted {
-		if at.Before(began) {
-			delete(p.noted, id)
-		}
-	}
-	for id, before := range p.events {
-		// Only from the whole does something go: what belongs to no private project.
-		if _, recent := p.noted[id]; only == nil && !recent {
-			continue
-		}
-		for _, project := range before {
-			if !slices.Contains(events[id], project) {
-				events[id] = append(events[id], project)
-			}
-		}
-	}
 	changed := !maps.EqualFunc(p.projects, projects, func(a, b map[string]bool) bool { return maps.Equal(a, b) })
-	p.projects, p.events = projects, events
+	p.projects = projects
+	p.opened = append(p.opened, opened...)
 	p.mu.Unlock()
 	if changed {
-		log.Printf("private projects: %d, with %d events", len(projects), len(events))
+		log.Printf("private projects: %d", len(projects))
+	}
+	if added || len(opened) > 0 {
+		p.wakeRun()
 	}
 	if lost {
 		p.onChange()
@@ -471,35 +510,133 @@ func (p *Private) loadLocked(ctx context.Context, only []string) error {
 	return nil
 }
 
-// collect writes down which events belong to the project id. first: it was not
-// private before, so what points at them has not been noted.
-func (p *Private) collect(ctx context.Context, id string, recs records, first bool) error {
-	tags := []string{"h:" + id}
-	for _, evt := range recs {
-		for _, kind := range metadataKindNames {
-			address := kind + ":" + evt.PubKey + ":" + id
-			if !slices.Contains(tags, "a:"+address) {
-				tags = append(tags, "a:"+address, "A:"+address)
+// refresh reads which events are known to belong to private projects.
+func (p *Private) refresh(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, privateTimeout)
+	defer cancel()
+	began := time.Now()
+	events := map[string][]string{}
+	if err := p.pairs(ctx, `SELECT id, project FROM private_event`, func(id, project string) { events[id] = append(events[id], project) }); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, at := range p.noted {
+		if at.Before(began.Add(-privateTimeout)) { // written down long since
+			delete(p.noted, id)
+			continue
+		}
+		for _, project := range p.events[id] {
+			if !slices.Contains(events[id], project) {
+				events[id] = append(events[id], project)
 			}
 		}
 	}
-	if _, err := p.db.ExecContext(ctx, `WITH named AS (INSERT INTO private_project VALUES ($1) ON CONFLICT DO NOTHING)
-		INSERT INTO private_event SELECT id, $1 FROM event WHERE tagvalues && $2 OR (kind BETWEEN 39000 AND 39003 AND tagvalues && ARRAY['d:' || $1])
-		ON CONFLICT DO NOTHING`, id, pq.Array(tags)); err != nil {
+	p.events = events
+	return nil
+}
+
+// collect writes down which events belong to private projects, and forgets those
+// of projects made public. An event that names its project is hidden without it;
+// it is for what only points at one, and for counting. It may take long and nobody
+// waits for it. more says that it has not finished; where to go on is in the table.
+func (p *Private) collect(ctx context.Context) (more bool) {
+	began := time.Now()
+	p.mu.Lock()
+	opened := p.opened
+	p.opened = nil
+	ids := slices.Collect(maps.Keys(p.projects))
+	p.mu.Unlock()
+	failed := func(err error) {
+		if ctx.Err() == nil {
+			log.Printf("private projects: events not collected, tried again within a minute: %v", err)
+		}
+	}
+	for _, id := range opened {
+		if err := p.exec(ctx, `DELETE FROM private_event WHERE project = $1 AND NOT EXISTS (SELECT 1 FROM private_project WHERE id = $1)`, id); err != nil {
+			failed(err)
+		}
+	}
+	for _, id := range ids {
+		if err := p.collectNamed(ctx, id); err != nil {
+			failed(err)
+		}
+	}
+	// One step for each in turn: a project with very much must not hold up others.
+	for len(ids) > 0 && ctx.Err() == nil && time.Since(began) < collectFor {
+		ids = slices.DeleteFunc(ids, func(id string) bool {
+			more, err := p.follow(ctx, id)
+			if err != nil {
+				failed(err)
+			}
+			return err != nil || !more
+		})
+	}
+	return len(ids) > 0
+}
+
+// collectNamed writes down the events that name the project id themselves.
+func (p *Private) collectNamed(ctx context.Context, id string) error {
+	tags := []string{"h:" + id}
+	err := p.pairs(ctx, `SELECT DISTINCT pubkey, '' FROM event WHERE kind BETWEEN 39000 AND 39003 AND tagvalues && ARRAY['d:' || $1]`, func(key, _ string) {
+		for _, kind := range metadataKindNames {
+			address := kind + ":" + key + ":" + id
+			tags = append(tags, "a:"+address, "A:"+address)
+		}
+	}, id)
+	if err != nil {
 		return err
 	}
-	for more := first; more; {
-		done, err := p.db.ExecContext(ctx, pointers, id, pq.Array(pointing))
-		if err != nil {
-			return err
+	return p.learn(ctx, id, `INSERT INTO private_event SELECT id, $1 FROM event WHERE tagvalues && $2 OR (kind BETWEEN 39000 AND 39003 AND tagvalues && ARRAY['d:' || $1])
+		ON CONFLICT DO NOTHING RETURNING id, ''`, id, pq.Array(tags))
+}
+
+// learn runs a query that returns events of the project id, and keeps them.
+func (p *Private) learn(ctx context.Context, id, query string, args ...any) error {
+	ctx, cancel := context.WithTimeout(ctx, privateTimeout)
+	defer cancel()
+	var found []string
+	if err := p.pairs(ctx, query, func(evt, _ string) { found = append(found, evt) }, args...); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, evt := range found {
+		if !slices.Contains(p.events[evt], id) {
+			p.events[evt] = append(p.events[evt], id)
+			p.noted[evt] = time.Now()
 		}
-		n, err := done.RowsAffected()
-		if err != nil {
-			return err
-		}
-		more = n > 0
 	}
 	return nil
+}
+
+// follow finds what points at events of the project id that were not followed yet,
+// one step further. What it finds is to be followed in turn; more says that there
+// is such. Each step is written down by itself: a chain of events that each point
+// at the one before needs as many lookups as it has links, whoever does them, and
+// one query for all of it would run into its time limit and begin anew for ever.
+func (p *Private) follow(ctx context.Context, id string) (more bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, privateTimeout)
+	defer cancel()
+	var from, tags []string
+	if err := p.pairs(ctx, `SELECT id, '' FROM private_event WHERE project = $1 AND NOT followed LIMIT $2`, func(evt, _ string) {
+		from = append(from, evt)
+		tags = append(tags, "e:"+evt, "E:"+evt)
+	}, id, followAtOnce); err != nil || len(from) == 0 {
+		return false, err
+	}
+	if err := p.learn(ctx, id, `INSERT INTO private_event SELECT id, $1 FROM event WHERE tagvalues && $2 AND kind = ANY($3)
+		ON CONFLICT DO NOTHING RETURNING id, ''`, id, pq.Array(tags), pq.Array(pointing)); err != nil {
+		return false, err
+	}
+	return true, p.exec(ctx, `UPDATE private_event SET followed = true WHERE project = $1 AND id = ANY($2)`, id, pq.Array(from))
+}
+
+func (p *Private) exec(ctx context.Context, query string, args ...any) error {
+	ctx, cancel := context.WithTimeout(ctx, privateTimeout)
+	defer cancel()
+	_, err := p.db.ExecContext(ctx, query, args...)
+	return err
 }
 
 func (p *Private) pairs(ctx context.Context, query string, take func(a, b string), args ...any) error {
