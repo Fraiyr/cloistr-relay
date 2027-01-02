@@ -922,6 +922,21 @@ func TestWhoWasTakenOutStaysOut(t *testing.T) {
 			t.Error("a list that expires was taken")
 		}
 	}
+	gone := "gone-" + pub(owner)[:16] + "-01234567"
+	inGone := p.sign(owner, 9, nostr.Tag{"h", gone})
+	handOver := p.sign(owner, 39000, nostr.Tag{"d", gone}, nostr.Tag{"private"}, nostr.Tag{"transfer-to", pub(admin)})
+	p.publish(c, inGone, p.sign(owner, 39002, nostr.Tag{"d", gone}, person(m)), handOver, p.sign(admin, 39002, nostr.Tag{"d", gone}, person(x)))
+	if _, err := p.db.Exec(`DELETE FROM event WHERE id = $1`, handOver.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.private.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{m, x, admin} {
+		if !p.private.Hides(pub(key), byAnother(inGone)) {
+			t.Error("a hand-over is gone from the database, and somebody but the owner reads")
+		}
+	}
 	id := "word-" + pub(owner)[:16] + "-01234567"
 	d := nostr.Tag{"d", id}
 	message := p.sign(owner, 9, nostr.Tag{"h", id})

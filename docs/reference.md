@@ -195,6 +195,8 @@ reader has to be in all of them.
 - After a hand-over the lists stay in force as they stood then, the former owner in
   them included, until the new owner has signed either list. From then on only the
   new owner's lists count.
+- If an owner hands a project on without having signed a list, its members are out
+  until the next owner signs one.
 - If the lists cannot be read at the start, the relay does not serve; later, the last
   known ones stay, and a project that was just changed is given to nobody meanwhile.
 - Who knows a project's id can find out that it is private: what they write into it
@@ -203,6 +205,28 @@ reader has to be in all of them.
   once; what only points at them (a reaction, say) is found in the background, mostly
   within seconds.
 - A COUNT with a search is refused. It cannot be used with `WRITE_AHEAD_ENABLED`.
+- Details and lists with an `expiration` are refused.
+
+Who is in a project is written down (`group_lists`) in the same transaction as each
+list, hand-over and deletion, and not worked out later from the events: of each person
+one 39000, one 39001 and one 39002 is kept, and they can replace or delete theirs, so
+what is there does not tell what was. This happens without the switch too. From one
+change to the next nobody gets in but whom a list names that is signed then:
+
+| What happens | Who is in afterwards |
+|---|---|
+| The owner, or an admin who may, signs a member list | whom it names, and the admins |
+| The owner signs an admin list | whom it names; of the members those who were in, and if the last member list is by somebody who may not write it any more, only those of them whom the newest list still valid names |
+| A list is deleted by its author | as above: nobody new. Without any valid list: the owner |
+| Hand-over, the former owner had signed | as before, without the former owner unless a list names them. These two lists cannot be deleted until the new owner signs; who asks is told so, and they go then |
+| Hand-over, the former owner had signed nothing (handed back, or on) | the new owner |
+| The new owner signs either list | whom it names. The former lists never count again, also if the new one is deleted |
+| The owner renames the project | no change |
+| The owner deletes the details | no change; it stays private. Who the owner is, is written down too |
+| The former owner's word `public` | does not open it; only today's owner can |
+| A hand-over that was not written down (by a relay of an older version) | the new owner, until they sign |
+| A list stored by an older version while both run | counts, and is written down with the next change. Only if such a relay stores a list AND the one that takes it away, the list before counts again |
+| A hand-over deleted by a relay admin in the database | nobody, until the one who had signed it signs new details; then their own lists count |
 - Files are not covered, nor copies on other relays.
 
 ### Logs
