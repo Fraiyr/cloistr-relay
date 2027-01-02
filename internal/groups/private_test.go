@@ -706,6 +706,50 @@ func TestALongChainHoldsNobodyUp(t *testing.T) {
 // listsAreQuick is generous, for a busy test machine.
 const listsAreQuick = 2 * time.Second
 
+// What counted for nothing under one owner does not count again under the next.
+func TestHandedOnTwiceNobodyComesBack(t *testing.T) {
+	for what, ownList := range map[string]bool{"the one between signs an admin list": true, "the one between signs nothing": false} {
+		p := startPrivate(t)
+		a, b, c, m, x := nostr.GeneratePrivateKey(), nostr.GeneratePrivateKey(), nostr.GeneratePrivateKey(), nostr.GeneratePrivateKey(), nostr.GeneratePrivateKey()
+		id := "twice-" + pub(a)[:16] + "-01234567"
+		d, private := nostr.Tag{"d", id}, nostr.Tag{"private"}
+		person := func(key string) nostr.Tag { return nostr.Tag{"p", pub(key), "add-user"} }
+		conn := p.connect("")
+		message := p.sign(a, 9, nostr.Tag{"h", id})
+		old := p.sign(a, 39002, d, person(m), person(x))
+		reads := func(when string, want map[string]bool) {
+			t.Helper()
+			for key, may := range want {
+				if p.private.Hides(pub(key), byAnother(message)) == may {
+					t.Errorf("%s, %s: reads=%v, want %v", what, when, !may, may)
+				}
+			}
+		}
+		p.publish(conn, p.sign(a, 39000, d, private), old, message)
+		p.publish(conn, p.sign(a, 39000, d, private, nostr.Tag{"transfer-to", pub(b)}))
+		reads("handed over once", map[string]bool{a: false, b: true, m: true, x: true})
+		if ownList {
+			p.publish(conn, p.sign(b, 39001, d, person(a)))
+			reads("signed", map[string]bool{a: true, b: true, m: false, x: false})
+		} else if err := conn.Publish(context.Background(), *p.sign(a, 5, nostr.Tag{"e", old.ID})); err == nil {
+			t.Errorf("%s: a list that counts was deleted", what)
+		}
+		p.publish(conn, p.sign(b, 39000, d, private, nostr.Tag{"transfer-to", pub(c)}))
+		reads("handed on", map[string]bool{a: ownList, b: false, c: true, m: false, x: false})
+		if !ownList { // asked before, and now it counts for nothing
+			var n int
+			if err := p.db.QueryRow(`SELECT count(*) FROM event WHERE id = $1`, old.ID).Scan(&n); err != nil || n != 0 {
+				t.Errorf("%s: the list of the first owner is still there: %d %v", what, n, err)
+			}
+		}
+		// Back to the one before, and on to the first: theirs from long ago stay out.
+		p.publish(conn, p.sign(c, 39000, d, private, nostr.Tag{"transfer-to", pub(b)}))
+		reads("handed back", map[string]bool{a: false, b: true, c: false, m: false, x: false})
+		p.publish(conn, p.sign(b, 39000, d, private, nostr.Tag{"transfer-to", pub(a)}))
+		reads("and to the first owner", map[string]bool{a: true, b: false, c: false, m: false, x: false})
+	}
+}
+
 // What private events cost: go test -run xxx -bench Private ./internal/groups
 func BenchmarkPrivate(b *testing.B) {
 	p := startPrivate(b)

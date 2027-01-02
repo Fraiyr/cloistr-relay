@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -804,7 +803,7 @@ func whoMayRead(ctx context.Context, id string, recs records, before bool, signe
 			counts = append(counts, evt)
 		}
 	}
-	list := newestOf(counts, math.MaxInt64)
+	list := newestOf(counts)
 	if admins == nil && list == nil && signed != since {
 		admins, list = listsHandedOver(recs, owner, since)
 	}
@@ -816,33 +815,67 @@ func whoMayRead(ctx context.Context, id string, recs records, before bool, signe
 // listsHandedOver returns the lists as they stood when owner got the project at
 // since. They count until owner has signed either list. What the former owner
 // signs later does not: it is dated later, or refused (RejectExternalMetadata),
-// whatever its date. If the newest list of that time is not by the former owner or
-// an admin of theirs, none counts, or one from before them would come back.
+// whatever its date. Nor does what was signed before the former owner had the
+// project: under them it may have counted for nothing any more, and with it
+// somebody who was taken out would be back.
 func listsHandedOver(recs records, owner string, since nostr.Timestamp) (admins, members *nostr.Event) {
-	former := ""
-	for _, evt := range recs.ofKind(KindGroupMetadata) {
-		if evt.CreatedAt == since && evt.PubKey != owner && getTagValue(evt, "transfer-to") == owner {
-			former = evt.PubKey
-		}
-	}
-	if former == "" {
+	former, from, ok := formerOwner(recs, owner, since)
+	if !ok {
 		return nil, nil
 	}
-	admins = newestOf(recs.ofKind(KindGroupAdmins), since)
+	admins = newestOf(between(recs.ofKind(KindGroupAdmins), from, since))
 	if admins != nil && admins.PubKey != former {
 		return nil, nil
 	}
-	members = newestOf(recs.ofKind(KindGroupMembers), since)
+	members = newestOf(between(recs.ofKind(KindGroupMembers), from, since))
 	if members != nil && members.PubKey != former && !mayWriteMembers(admins, members.PubKey) {
 		members = nil
 	}
 	return admins, members
 }
 
-// newestOf returns the newest of events dated no later than until.
-func newestOf(events []*nostr.Event, until nostr.Timestamp) (newest *nostr.Event) {
+// formerOwner returns who handed the project to owner at since, and when they had
+// got it themselves: notTransferred if they created it. Not ok: that cannot be
+// told, and nothing from before may count.
+func formerOwner(recs records, owner string, since nostr.Timestamp) (former string, from nostr.Timestamp, ok bool) {
+	details := recs.ofKind(KindGroupMetadata)
+	for _, evt := range details {
+		if evt.CreatedAt == since && evt.PubKey != owner && getTagValue(evt, "transfer-to") == owner {
+			former = evt.PubKey
+		}
+	}
+	if former == "" {
+		return "", 0, false
+	}
+	from = notTransferred
+	for _, evt := range details {
+		if evt.PubKey != former && evt.CreatedAt < since && evt.CreatedAt > from && getTagValue(evt, "transfer-to") == former {
+			from = evt.CreatedAt
+		}
+	}
+	if from != notTransferred {
+		return former, from, true
+	}
+	if match := ownerPattern.FindStringSubmatch(details[0].Tags.GetD()); match != nil {
+		return former, from, strings.HasPrefix(former, match[1])
+	}
+	return former, from, earliestEvent(details).PubKey == former
+}
+
+// between returns the events dated after from and no later than until.
+func between(events []*nostr.Event, from, until nostr.Timestamp) (some []*nostr.Event) {
 	for _, evt := range events {
-		if evt.CreatedAt <= until && (newest == nil || evt.CreatedAt > newest.CreatedAt || evt.CreatedAt == newest.CreatedAt && evt.ID > newest.ID) {
+		if evt.CreatedAt > from && evt.CreatedAt <= until {
+			some = append(some, evt)
+		}
+	}
+	return some
+}
+
+// newestOf returns the newest of events, nil if there are none.
+func newestOf(events []*nostr.Event) (newest *nostr.Event) {
+	for _, evt := range events {
+		if newest == nil || evt.CreatedAt > newest.CreatedAt || evt.CreatedAt == newest.CreatedAt && evt.ID > newest.ID {
 			newest = evt
 		}
 	}

@@ -249,18 +249,20 @@ func noteSigned(ctx context.Context, tx *sql.Tx, of []*nostr.Event, evt *nostr.E
 }
 
 // deleteWaiting deletes the lists of evt's group that their authors have asked to
-// delete while they still counted, if evt, a list just stored in tx, has put an end
-// to that. It notes that evt is signed.
+// delete while they still counted, if evt, a list or a hand-over just stored in tx,
+// has put an end to that. It notes that a list is signed.
 func deleteWaiting(ctx context.Context, tx *sql.Tx, evt *nostr.Event) error {
 	id := evt.Tags.GetD()
 	of, signed, err := groupRecords(ctx, tx, id)
 	if err != nil {
 		return err
 	}
-	if err := noteSigned(ctx, tx, of, evt); err != nil {
-		return fmt.Errorf("note a signed list: %w", err)
+	if evt.Kind != groups.KindGroupMetadata {
+		if err := noteSigned(ctx, tx, of, evt); err != nil {
+			return fmt.Errorf("note a signed list: %w", err)
+		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, kind, pubkey FROM event l
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM event l
 		WHERE kind IN (39001, 39002) AND tagvalues && ARRAY['d:' || $1] AND pubkey <> $2 AND EXISTS (
 			SELECT 1 FROM event x WHERE x.kind = 5 AND x.pubkey = l.pubkey AND (x.tagvalues && ARRAY['e:' || l.id]
 				OR (x.tagvalues && ARRAY['a:' || l.kind || ':' || l.pubkey || ':' || $1] AND x.created_at >= l.created_at)))`, id, evt.PubKey)
@@ -268,29 +270,28 @@ func deleteWaiting(ctx context.Context, tx *sql.Tx, evt *nostr.Event) error {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
-	type list struct {
-		id, author string
-		kind       int
-	}
-	var asked []list
+	asked := map[string]bool{}
 	for rows.Next() {
-		var l list
-		if err := rows.Scan(&l.id, &l.kind, &l.author); err != nil {
+		var list string
+		if err := rows.Scan(&list); err != nil {
 			return err
 		}
-		asked = append(asked, l)
+		asked[list] = true
 	}
 	if err := rows.Err(); err != nil || len(asked) == 0 {
 		return err
 	}
 	var ids []string
-	for _, l := range asked {
-		counts, err := groups.StillCounts(ctx, of, id, l.kind, l.author, signed)
+	for _, list := range of {
+		if !asked[list.ID] {
+			continue
+		}
+		counts, err := groups.StillCounts(ctx, of, list, signed)
 		if err != nil {
 			return err
 		}
 		if !counts {
-			ids = append(ids, l.id)
+			ids = append(ids, list.ID)
 		}
 	}
 	return deleteAndRemember(ctx, tx, ids)
@@ -366,15 +367,16 @@ func findTargets(ctx context.Context, tx *sql.Tx, evt *nostr.Event, names named)
 		if err != nil {
 			return nil, err
 		}
-		if targets[i].keep, err = groups.StillCounts(ctx, of, t.group, t.list, evt.PubKey, signed); err != nil {
-			return nil, err
-		}
-		// A list stored before there was a note of it: this is the last moment.
 		for _, list := range of {
-			if list.ID == t.id {
-				if err := noteSigned(ctx, tx, of, list); err != nil {
-					return nil, err
-				}
+			if list.ID != t.id {
+				continue
+			}
+			if targets[i].keep, err = groups.StillCounts(ctx, of, list, signed); err != nil {
+				return nil, err
+			}
+			// A list stored before there was a note of it: this is the last moment.
+			if err := noteSigned(ctx, tx, of, list); err != nil {
+				return nil, err
 			}
 		}
 	}
