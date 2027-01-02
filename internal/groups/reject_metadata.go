@@ -3,6 +3,7 @@ package groups
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/nbd-wtf/go-nostr"
 )
@@ -36,6 +37,12 @@ import (
 // handler functional in tests and during startup before the store is ready.
 func RejectExternalMetadata(relayPubkey string, store EventQuerier) func(context.Context, *nostr.Event) (bool, string) {
 	return func(ctx context.Context, event *nostr.Event) (bool, string) {
+		// An h tag names a group too, and no group has such an id.
+		if slices.ContainsFunc(event.Tags, func(tag nostr.Tag) bool {
+			return len(tag) > 1 && (tag[0] == "h" || tag[0] == "d" && IsGroupMetadataKind(event.Kind)) && tooLong(tag[1])
+		}) {
+			return true, fmt.Sprintf("blocked: the id of a group has at most %d characters", maxGroupID)
+		}
 		if !IsGroupMetadataKind(event.Kind) {
 			return false, ""
 		}

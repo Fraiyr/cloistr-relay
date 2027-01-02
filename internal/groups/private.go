@@ -265,6 +265,9 @@ func (p *Private) remember(evt *nostr.Event, ids []string) {
 }
 
 func (p *Private) save(ctx context.Context, one belonging) error {
+	if tooLong(one.project) {
+		return nil // it stays in p.unsaved, and so in memory
+	}
 	if err := p.exec(ctx, `INSERT INTO private_event VALUES ($1, $2) ON CONFLICT DO NOTHING`, one.event, one.project); err != nil {
 		return err
 	}
@@ -469,6 +472,19 @@ func (p *Private) loadLocked(ctx context.Context, only []string) error {
 	projects := map[string]map[string]bool{}
 	var opened []string
 	for id, recs := range byID {
+		if lists[id] == nil {
+			if lists[id], err = p.unwritten(ctx, id); err != nil {
+				return err
+			}
+		}
+		owner, _, err := lists[id].ownerSince(ctx, recs, id)
+		if err != nil {
+			return err
+		}
+		if lists[id] == nil {
+			projects[id] = onlyOwner(owner)
+			continue
+		}
 		private, members, err := whoMayRead(ctx, id, recs, known[id], lists[id])
 		if err != nil {
 			return err
@@ -479,15 +495,21 @@ func (p *Private) loadLocked(ctx context.Context, only []string) error {
 			change = `INSERT INTO private_project VALUES ($1) ON CONFLICT DO NOTHING`
 		case !private && known[id]:
 			change = `DELETE FROM private_project WHERE id = $1`
-			opened = append(opened, id)
 		}
 		if change != "" {
 			if _, err := p.db.ExecContext(ctx, change, id); err != nil {
-				return err
+				if gone := p.db.PingContext(ctx); gone != nil {
+					return gone
+				}
+				log.Printf("private projects: whether one of them is private could not be written down, only its owner can read it: %v", err)
+				projects[id] = onlyOwner(owner)
+				continue
 			}
 		}
 		if private {
 			projects[id] = members
+		} else if known[id] {
+			opened = append(opened, id)
 		}
 	}
 
@@ -523,6 +545,34 @@ func (p *Private) loadLocked(ctx context.Context, only []string) error {
 		p.onChange()
 	}
 	return nil
+}
+
+func onlyOwner(owner string) map[string]bool {
+	if !nostr.IsValidPublicKey(owner) {
+		return map[string]bool{}
+	}
+	return map[string]bool{owner: true}
+}
+
+// unwritten writes down the lists of a project that are not yet: a pod of an older
+// version may have stored it. nil says that it cannot be done. Nothing tells then who
+// was taken out, so the project is for its owner only, also a public one, and the
+// others are served as ever.
+func (p *Private) unwritten(ctx context.Context, id string) (*Lists, error) {
+	if tooLong(id) {
+		return nil, nil // EnsureLists has said so
+	}
+	within, cancel := context.WithTimeout(ctx, listWait)
+	defer cancel()
+	lists, err := writeDown(within, p.db, id)
+	if err == nil {
+		return lists, nil
+	}
+	if gone := p.db.PingContext(ctx); gone != nil {
+		return nil, gone
+	}
+	log.Printf("private projects: who is in one of them could not be written down, only its owner can read it: %v", err)
+	return nil, nil
 }
 
 // refresh reads which events are known to belong to private projects.
@@ -569,7 +619,7 @@ func (p *Private) collect(ctx context.Context) (more bool) {
 	p.mu.Lock()
 	opened := p.opened
 	p.opened = nil
-	ids := slices.Collect(maps.Keys(p.projects))
+	ids := slices.DeleteFunc(slices.Collect(maps.Keys(p.projects)), tooLong)
 	all := slices.Clone(ids)
 	unsaved := slices.Collect(maps.Keys(p.unsaved))
 	p.mu.Unlock()
@@ -581,7 +631,9 @@ func (p *Private) collect(ctx context.Context) (more bool) {
 	for _, one := range unsaved {
 		if err := p.save(ctx, one); err != nil {
 			failed(err)
-			break // the others would fare no better
+			if p.db.PingContext(ctx) != nil {
+				break // the others would fare no better
+			}
 		}
 	}
 	for _, id := range opened {

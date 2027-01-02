@@ -206,6 +206,10 @@ reader has to be in all of them.
   within seconds.
 - A COUNT with a search is refused. It cannot be used with `WRITE_AHEAD_ENABLED`.
 - Details and lists with an `expiration` are refused.
+- The id of a group has at most 200 characters: 39000 to 39009 with a longer `d` tag,
+  and events with a longer `h` tag, are refused, with or without the switch. One stored
+  before, or any other whose lists cannot be written down, is passed over at the start
+  with a line in the log, and only its owner can read it, also if it is public.
 
 Who is in a project is written down (`group_lists`) in the same transaction as each
 list, hand-over and deletion, and not worked out later from the events: of each person

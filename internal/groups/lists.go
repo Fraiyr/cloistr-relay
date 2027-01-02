@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/lib/pq"
 	"github.com/nbd-wtf/go-nostr"
@@ -50,8 +52,20 @@ func (l *Lists) Keeps(id string) bool {
 	return l != nil && l.HandedOver && (id == l.Admins.ID || id == l.Members.ID)
 }
 
+// maxGroupID is how many characters the id of a group may have. It is the key of the
+// tables here, and a key has to fit into a page of its index (2704 bytes).
+const maxGroupID = 200
+
+// tooLong says that the group id is not written down. One may have been stored
+// before RejectExternalMetadata refused them.
+func tooLong(id string) bool { return utf8.RuneCountInString(id) > maxGroupID }
+
 // EnsureLists creates the table for Lists and fills it in for the groups that are
 // not in it. Those handed over before have only what the new owner has signed.
+//
+// Anybody can make a group, so none of them may keep the relay from starting: one
+// that cannot be written down is passed over. See Private.unwritten for who may read
+// it then.
 func EnsureLists(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS group_lists (id text PRIMARY KEY, lists jsonb NOT NULL);
 		CREATE TABLE IF NOT EXISTS private_project (id text PRIMARY KEY)`); err != nil {
@@ -74,23 +88,40 @@ func EnsureLists(ctx context.Context, db *sql.DB) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	long := 0
 	for _, id := range ids {
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
+		if tooLong(id) {
+			long++
+			continue
 		}
-		if err = LockGroups(ctx, tx, id); err == nil {
-			_, err = UpdateLists(ctx, tx, id, nil)
-		}
-		if err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return err
+		if _, err := writeDown(ctx, db, id); err != nil {
+			if gone := db.PingContext(ctx); gone != nil {
+				return gone
+			}
+			log.Printf("groups: who is in one of them could not be written down, passed over: %v", err)
 		}
 	}
+	if long > 0 {
+		log.Printf("groups: %d with an id of more than %d characters, passed over", long, maxGroupID)
+	}
 	return nil
+}
+
+// writeDown writes down who is in the group id by what is stored now.
+func writeDown(ctx context.Context, db *sql.DB, id string) (*Lists, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := LockGroups(ctx, tx, id); err != nil {
+		return nil, err
+	}
+	lists, err := UpdateLists(ctx, tx, id, nil)
+	if err != nil {
+		return nil, err
+	}
+	return lists, tx.Commit()
 }
 
 // groupLockClass is beside storage's own advisory locks.
@@ -111,7 +142,8 @@ func LockGroups(ctx context.Context, tx *sql.Tx, ids ...string) error {
 // UpdateLists writes down who is in the group id after evt was stored in tx, or nil
 // after a deletion, and that it is private if evt says so. The group is locked. It is
 // called with nil before a change too: a pod of an older version may have stored
-// something without writing it down, and the change may take that away.
+// something without writing it down, and the change may take that away. Of a group
+// that is tooLong it writes nothing, and its events can still be deleted.
 func UpdateLists(ctx context.Context, tx *sql.Tx, id string, evt *nostr.Event) (*Lists, error) {
 	before, recs, err := readLists(ctx, tx, id)
 	if err != nil {
@@ -120,6 +152,9 @@ func UpdateLists(ctx context.Context, tx *sql.Tx, id string, evt *nostr.Event) (
 	now, err := before.after(ctx, recs, id, evt)
 	if err != nil {
 		return nil, err
+	}
+	if tooLong(id) {
+		return now, nil
 	}
 	state, err := json.Marshal(now)
 	if err != nil {
@@ -284,7 +319,8 @@ func allLists(ctx context.Context, tx *sql.Tx, ids []string) (map[string]*Lists,
 		}
 		lists := &Lists{}
 		if err := json.Unmarshal(state, lists); err != nil {
-			return nil, err
+			log.Printf("groups: who is in one of them cannot be read: %v", err)
+			continue // as if it were not written down
 		}
 		all[id] = lists
 	}
