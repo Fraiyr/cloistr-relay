@@ -534,7 +534,7 @@ func TestRejectExternalMetadata_GenesisOwnerNoStoredEvents(t *testing.T) {
 func TestRejectExternalMetadata_NoExpiration(t *testing.T) {
 	owner := "abcdef0123456789" + "000011112222333300001111222233330000111122223333"
 	reject := RejectExternalMetadata("relay-pubkey", newMockStore())
-	for kind, want := range map[int]bool{39000: true, 39002: false} {
+	for kind, want := range map[int]bool{39000: true, 39001: true, 39002: true} {
 		evt := &nostr.Event{Kind: kind, PubKey: owner, Tags: nostr.Tags{{"d", "my-space-abcdef0123456789-a1b2c3d4"}, {"expiration", "2000000000"}}}
 		if blocked, msg := reject(context.Background(), evt); blocked != want {
 			t.Errorf("kind %d: blocked=%v (%s)", kind, blocked, msg)
