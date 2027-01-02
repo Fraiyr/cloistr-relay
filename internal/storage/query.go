@@ -136,28 +136,30 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 // the batch has been passed on. spent is what the database took for the whole read;
 // waiting for memory or for a turn does not count.
 func (r *Reader) takeBatch(ctx context.Context, filter nostr.Filter, skip []string, spent *time.Duration) (*readbudget.Share, []*nostr.Event, bool, error) {
+	// The turn comes first: whoever waits for one must not hold memory meanwhile, or
+	// a crowd that reads nothing yet would use up everybody's. Both are given back
+	// whatever happens, a panic too: otherwise the address would have one turn and
+	// some memory less until the relay is restarted.
 	var share *readbudget.Share
 	var err error
+	done := func() {}
 	if khatru.IsLookup(ctx) {
 		share = readbudget.Pod.TakeNow()
-	} else if share, err = readbudget.Pod.Take(ctx); err != nil {
-		return nil, nil, false, err
+	} else {
+		if done, err = readturns.Pod.Take(ctx); err != nil {
+			return nil, nil, false, err
+		}
+		defer done()
+		if share, err = readbudget.Pod.Take(ctx); err != nil {
+			return nil, nil, false, err
+		}
 	}
-	// Given back whatever happens, a panic too: otherwise the address would have one
-	// turn and some memory less until the relay is restarted.
 	kept := false
 	defer func() {
 		if !kept {
 			share.Release()
 		}
 	}()
-	done := func() {}
-	if !khatru.IsLookup(ctx) {
-		if done, err = readturns.Pod.Take(ctx); err != nil {
-			return nil, nil, false, err
-		}
-	}
-	defer done()
 	began := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, readTime-*spent)
 	defer cancel()

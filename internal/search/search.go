@@ -351,6 +351,12 @@ func (s *SearchBackend) QueryEvents(ctx context.Context, filter nostr.Filter) (c
 	}
 	// All results are read before the first is passed on: the client may be slow
 	// to take them, and must not hold the database connection meanwhile.
+	// The turn first: see storage.Reader.
+	done, err := readturns.Pod.Take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	share, err := readbudget.Pod.Take(ctx)
 	if err != nil {
 		return nil, err
@@ -361,11 +367,6 @@ func (s *SearchBackend) QueryEvents(ctx context.Context, filter nostr.Filter) (c
 			share.Release()
 		}
 	}()
-	done, err := readturns.Pod.Take(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
 	client := ctx
 	ctx, cancel := context.WithTimeout(ctx, searchTime)
 	defer cancel()
