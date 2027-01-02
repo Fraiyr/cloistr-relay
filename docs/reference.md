@@ -185,6 +185,16 @@ is only in refusals, shortened to /24 or /48. Private messages and messages to
 signers and wallets have no line. Connections are counted and not logged. Everything
 is written through `logging.Masked`, which also shortens what libraries report.
 
+### Messages of signers and wallets (NIP-46, NIP-47)
+
+Kinds 24133, 23194, 23195, 23196 and 23197 are never stored. A subscription gets them as
+they come if it names a side: the recipient in `#p` or the sender in `authors`, whole
+keys, at most 100 in one filter. No sign-in is needed. A filter that lists one of these
+kinds and names nobody is answered `CLOSED restricted: name the recipient (#p) ...`, with
+all that was asked in the same subscription. A filter without kinds that names nobody
+gets everything else, and these not. `nostr_relay_unnamed_reads_refused_total` counts the
+refusals. Who knows somebody's key can still see that they use a signer, and when.
+
 ### NIP-57 Zaps
 
 | Variable | Default | Description |

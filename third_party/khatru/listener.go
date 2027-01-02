@@ -157,6 +157,11 @@ func (rl *Relay) notifyListeners(event *nostr.Event) int {
 	count := 0
 listenersloop:
 	for _, listener := range rl.matchingListeners(event) {
+		for _, pl := range rl.PreventListener {
+			if pl(listener.filter, event) {
+				continue listenersloop
+			}
+		}
 		for _, pb := range rl.PreventBroadcast {
 			if pb(listener.ws, event) {
 				continue listenersloop
