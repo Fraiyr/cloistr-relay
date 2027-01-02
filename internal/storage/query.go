@@ -143,13 +143,21 @@ func (r *Reader) takeBatch(ctx context.Context, filter nostr.Filter, skip []stri
 	} else if share, err = readbudget.Pod.Take(ctx); err != nil {
 		return nil, nil, false, err
 	}
+	// Given back whatever happens, a panic too: otherwise the address would have one
+	// turn and some memory less until the relay is restarted.
+	kept := false
+	defer func() {
+		if !kept {
+			share.Release()
+		}
+	}()
 	done := func() {}
 	if !khatru.IsLookup(ctx) {
 		if done, err = readturns.Pod.Take(ctx); err != nil {
-			share.Release()
 			return nil, nil, false, err
 		}
 	}
+	defer done()
 	began := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, readTime-*spent)
 	defer cancel()
@@ -157,7 +165,6 @@ func (r *Reader) takeBatch(ctx context.Context, filter nostr.Filter, skip []stri
 	done()
 	*spent += time.Since(began)
 	if err != nil {
-		share.Release()
 		return nil, nil, false, err
 	}
 	size := 0
@@ -165,6 +172,7 @@ func (r *Reader) takeBatch(ctx context.Context, filter nostr.Filter, skip []stri
 		size += eventSize(evt)
 	}
 	share.Set(size)
+	kept = true
 	return share, batch, more, nil
 }
 
