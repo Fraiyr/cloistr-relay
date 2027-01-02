@@ -1,5 +1,6 @@
 // Package clientip derives the client address the relay keys rate limits on.
-// Logs get it only for what is refused, and through Short.
+// Logs get it only for what is refused, and through
+// logging.ShortAddress.
 //
 // It reads X-Real-IP and never X-Forwarded-For. The public edge nginx SETS
 // X-Real-IP to the address it accepted the connection from, overwriting
@@ -17,7 +18,6 @@ import (
 	"context"
 	"net"
 	"net/http"
-	"net/netip"
 	"strings"
 
 	"github.com/fiatjaf/khatru"
@@ -51,23 +51,4 @@ func FromContext(ctx context.Context) string {
 		return ""
 	}
 	return FromRequest(conn.Request)
-}
-
-// Short returns ip without its last part, for a log: its /24, or /48 for IPv6.
-// That shows where a flood comes from and not who somebody is.
-func Short(ip string) string {
-	addr, err := netip.ParseAddr(ip)
-	if err != nil {
-		return "unknown"
-	}
-	addr = addr.Unmap().WithZone("")
-	bits := 48
-	if addr.Is4() {
-		bits = 24
-	}
-	prefix, err := addr.Prefix(bits)
-	if err != nil {
-		return "unknown"
-	}
-	return prefix.String()
 }

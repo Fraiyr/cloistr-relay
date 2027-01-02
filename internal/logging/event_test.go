@@ -23,7 +23,7 @@ func TestPrivateMessagesAreNotNamed(t *testing.T) {
 		if private && (strings.Contains(id, gotID) || strings.Contains(key, gotKey)) {
 			t.Errorf("kind %d: %s %s", kind, gotID, gotKey)
 		}
-		if !private && (gotID != id[:16] || gotKey != key[:16]) {
+		if !private && (gotID != id[:8] || gotKey != key[:8]) {
 			t.Errorf("kind %d: %s %s", kind, gotID, gotKey)
 		}
 	}

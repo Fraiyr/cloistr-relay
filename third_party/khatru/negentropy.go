@@ -35,7 +35,7 @@ func (rl *Relay) startNegentropySession(ctx context.Context, filter nostr.Filter
 	// fetch events and add them to a negentropy Vector store
 	vec := vector.New()
 	for _, query := range rl.QueryEvents {
-		ch, err := query(ctx, filter)
+		ch, err := query(rl.WithHiding(ctx), filter)
 		if err != nil {
 			return nil, errors.New(rl.readErrorReason(ctx, err))
 		} else if ch == nil {

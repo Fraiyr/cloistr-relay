@@ -40,6 +40,11 @@ For quick start and essential info, see [CLAUDE.md](../CLAUDE.md).
 | `RATE_LIMIT_EXEMPT_PUBKEYS` | - | Comma-separated pubkeys exempt from all rate limiting |
 | `RATE_LIMIT_DISTRIBUTED` | false | Use Dragonfly for distributed rate limiting |
 
+A household or an office shares one address, and so do all tabs and machines in it:
+watch refused connections after lowering `MAX_CONNECTIONS_PER_IP`. Our own machines
+reach production as one private address with about 100 connections, which is exempt
+as such. Should that address ever turn public at the edge, exempt it FIRST.
+
 The limits per IP use the `X-Real-IP` header, or the TCP peer without one. The
 header is only worth something behind a proxy that sets it itself: a relay that
 clients reach directly believes whatever they send.
@@ -141,22 +146,37 @@ Not used when `WRITE_AHEAD_ENABLED` is on (the write-ahead log keeps its stores)
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `GIFTWRAP_ENABLED` | true | Enable gift wrap support |
-| `GIFTWRAP_REQUIRE_AUTH` | true | Require auth to query gift wraps |
+| `GIFTWRAP_REQUIRE_AUTH` | true | Also refuse gift wraps without a `p` tag to everybody. Private threads need `false` |
 
-### What the relay records about private messages
+What names a person in a `p` tag is served only to a connection signed in (NIP-42)
+as that person: gift wraps (1059, 1060), and old private messages (4), which their
+author may read too. A filter for nothing else is answered `auth-required`; one that
+asks for more gets its answer without them, and a request to sign in beside it. An app
+that reads direct messages must sign in to the relay; Chat has to before it goes live.
 
-A gift wrap hides who wrote to whom, and when. The relay must not undo that, so:
+**For people who use other apps with this relay:** to read direct messages from here,
+your app must sign in to the relay. Most do it by themselves or ask you once; say yes.
+If messages are missing, look for "relay authentication" in the app's settings, or
+use another relay for messages.
 
-- a gift wrap leaves no line in the log and is in no count of events. One that is
-  refused is logged without its id or key;
-- messages to signers (NIP-46) and wallets (NIP-47) leave no line either;
-- connections are counted, not logged. A refused one is logged with its address
-  shortened to /24, or /48 for IPv6. Full addresses stay in memory, for the limits.
+Read in the apps' public code on 2027-01-01, not tried with each app:
 
-What remains, honestly: the table holds events roughly in the order they came, so
-whoever has the database can tell which gift wraps came before which other events.
-Figures on connections, logins and lookups include theirs. A proxy in front of the
-relay keeps its own log, which this does not change.
+| App | Told `auth-required` |
+|---|---|
+| Coracle, Flotilla (welshman library), 0xchat, Gossip, Nostur | signs in and repeats the read |
+| Amethyst | signs in, by rules the user sets; it may ask first |
+| Snort | signs in; repeats a refused post, for a refused read not found |
+| Damus | signs in when asked; that it repeats the refused read was not found, so messages may only come after it connects anew |
+| Jumble | recognises the answer; the rest was not followed up |
+| Primal (web) | does not read from relays itself but from Primal's server; no sign-in found, so messages held here will probably not show |
+
+### Logs
+
+No line, at any level, holds passwords, tokens, names, texts, search words or
+recipients, more than 8 characters of a key or id, or a whole internet address: that
+is only in refusals, shortened to /24 or /48. Private messages and messages to
+signers and wallets have no line. Connections are counted and not logged. Everything
+is written through `logging.Masked`, which also shortens what libraries report.
 
 ### NIP-57 Zaps
 

@@ -16,32 +16,14 @@ import (
 // 1059 query would satisfy a refusal-only suite while making threads impossible,
 // which is the failure mode this package is being changed to avoid.
 
-func TestThreadsMode_RegistersNeitherFilter(t *testing.T) {
-	r := khatru.NewRelay()
-	before, beforeOW := len(r.RejectFilter), len(r.OverwriteFilter)
-
-	RegisterHandlers(r, &Config{Enabled: true, RequireAuthForGiftWrap: false})
-
-	if got := len(r.RejectFilter) - before; got != 0 {
-		t.Errorf("threads mode registered %d reject filters, want 0", got)
-	}
-	if got := len(r.OverwriteFilter) - beforeOW; got != 0 {
-		t.Errorf("threads mode registered %d overwrite filters, want 0; the overwrite "+
-			"handler rewrites #p to the reader and silently empties every bucket query", got)
-	}
-}
-
-func TestGatedMode_RegistersBothFilters(t *testing.T) {
-	r := khatru.NewRelay()
-	before, beforeOW := len(r.RejectFilter), len(r.OverwriteFilter)
-
-	RegisterHandlers(r, &Config{Enabled: true, RequireAuthForGiftWrap: true})
-
-	if got := len(r.RejectFilter) - before; got != 1 {
-		t.Errorf("gated mode registered %d reject filters, want 1", got)
-	}
-	if got := len(r.OverwriteFilter) - beforeOW; got != 1 {
-		t.Errorf("gated mode registered %d overwrite filters, want 1", got)
+func TestOnlyGatedModeRewritesFilters(t *testing.T) {
+	for _, gated := range []bool{true, false} {
+		r := khatru.NewRelay()
+		RegisterHandlers(r, &Config{Enabled: true, RequireAuthForGiftWrap: gated})
+		if got := len(r.OverwriteFilter) == 1; got != gated {
+			t.Errorf("gated=%v: %d overwrite filters; that handler rewrites #p to the "+
+				"reader, which in threads mode silently empties every bucket query", gated, len(r.OverwriteFilter))
+		}
 	}
 }
 

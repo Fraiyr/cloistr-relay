@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"log"
+	"os"
 	"sync/atomic"
 
 	"github.com/fiatjaf/eventstore/postgresql"
@@ -12,6 +13,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/config"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/eventcache"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/handlers"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/search"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/storage"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/writeahead"
@@ -58,6 +60,7 @@ func supportedNIPs(cfg *config.Config) []any {
 // and is stored after InitSchema completes in the background.
 func NewRelay(cfg *config.Config, db *postgresql.PostgresBackend, searchPtr *atomic.Pointer[search.SearchBackend]) *khatru.Relay {
 	relay := khatru.NewRelay()
+	relay.Log.SetOutput(logging.Masked(os.Stderr))
 	answerFailedReads(relay)
 
 	// Set ServiceURL for NIP-42 authentication validation
@@ -105,7 +108,6 @@ func NewRelay(cfg *config.Config, db *postgresql.PostgresBackend, searchPtr *ato
 				close(ch)
 				return ch, nil
 			}
-			log.Printf("NIP-50 search query: %q", filter.Search)
 			sourceCh, err = sb.QueryEvents(ctx, filter)
 		} else {
 			sourceCh, err = reader.QueryEvents(ctx, filter)
@@ -147,6 +149,7 @@ func NewRelay(cfg *config.Config, db *postgresql.PostgresBackend, searchPtr *ato
 // and is stored after InitSchema completes in the background.
 func NewRelayWithOptions(cfg *config.Config, db *postgresql.PostgresBackend, searchPtr *atomic.Pointer[search.SearchBackend], evtCache *eventcache.Cache, wal *writeahead.WAL) *khatru.Relay {
 	relay := khatru.NewRelay()
+	relay.Log.SetOutput(logging.Masked(os.Stderr))
 	answerFailedReads(relay)
 
 	// Set ServiceURL for NIP-42 authentication validation
@@ -219,7 +222,6 @@ func NewRelayWithOptions(cfg *config.Config, db *postgresql.PostgresBackend, sea
 				close(ch)
 				return ch, nil
 			}
-			log.Printf("NIP-50 search query: %q", filter.Search)
 			sourceCh, err = sb.QueryEvents(ctx, filter)
 		} else {
 			sourceCh, err = reader.QueryEvents(ctx, filter)

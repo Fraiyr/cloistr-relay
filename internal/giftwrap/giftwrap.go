@@ -5,33 +5,21 @@
 // - Seal (kind 13): Wraps the rumor with sender's key
 // - Gift Wrap (kind 1059): Wraps sealed event with ephemeral key
 //
-// Relay responsibilities, in one of TWO modes:
+// What names a person in its p tag is for that person: a gift wrap (1059, 1060) or
+// an old private message (4, also for its author) is served, live, stored or in a
+// sync, only to a connection that has signed in as them. This always holds.
 //
-//	RequireAuthForGiftWrap = true  (the NIP-59 recommendation)
-//	  Serve a wrap only to the key named in its p tag, and only to an
-//	  authenticated connection.
-//
-//	RequireAuthForGiftWrap = false (what Cloistr threads require)
-//	  Treat 1059 as an ordinary kind: serve it by any tag filter, to any
-//	  reader, with no login.
-//
-// The second mode exists because a thread message under the bucketed-mailbox
-// design carries NO p tag at all. It is addressed to a thread key, not to a
-// person, and members find it by a bucket tag shared with a crowd of unrelated
-// threads. Under mode one such an event is accepted, stored, and served to
-// nobody, not even the key that published it. Privacy comes from the encryption
-// and the crowd, never from the relay choosing who may read, because a relay we
-// do not run will not make that choice for us and the one we do run can read
-// everything anyway.
-//
-// - Accept kind 13 and kind 1059 events
-// - Support deletion by the original signer
+// A gift wrap without a p tag names nobody. Messages in private threads are like
+// that: members find them by a tag that many unrelated threads share. They are
+// served to any reader, unless RequireAuthForGiftWrap is set, which keeps to the
+// letter of NIP-59 and serves them to nobody.
 package giftwrap
 
 import (
 	"context"
 	"log"
 	"slices"
+	"sync"
 
 	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
@@ -42,7 +30,12 @@ const (
 	KindSeal = 13
 	// KindGiftWrap is the kind number for gift-wrapped events (NIP-59)
 	KindGiftWrap = 1059
+
+	kindOldMessage = 4 // NIP-04
 )
+
+// privateKinds are private to the people they name.
+var privateKinds = []int{kindOldMessage, KindGiftWrap, 1060}
 
 // Config holds NIP-59 configuration
 type Config struct {
@@ -178,9 +171,71 @@ func refuseCount(reader string, filter nostr.Filter) (bool, string) {
 	return false, ""
 }
 
-// notFor says whether evt is a gift wrap that is not addressed to reader.
-func notFor(reader string, evt *nostr.Event) bool {
-	return evt.Kind == KindGiftWrap && (reader == "" || evt.Tags.FindWithValue("p", reader) == nil)
+// namesReader says whether evt is private to the people it names, and if so
+// whether reader is one of them.
+func namesReader(reader string, evt *nostr.Event) (private, may bool) {
+	if !slices.Contains(privateKinds, evt.Kind) || evt.Tags.Find("p") == nil {
+		return false, true
+	}
+	if reader == "" {
+		return true, false
+	}
+	return true, evt.Tags.FindWithValue("p", reader) != nil || (evt.Kind == kindOldMessage && evt.PubKey == reader)
+}
+
+// notFor says whether evt must not be served to reader. strict: nor a gift wrap
+// that names nobody.
+func notFor(reader string, evt *nostr.Event, strict bool) bool {
+	private, may := namesReader(reader, evt)
+	return !may || (strict && !private && evt.Kind == KindGiftWrap)
+}
+
+// refuseRead refuses a filter that asks for other people's private messages and
+// nothing else, so that the client signs in instead of taking an empty answer for
+// "no messages". In a filter that asks for more, they are left out.
+func refuseRead(reader string, filter nostr.Filter) (bool, string) {
+	if len(filter.Kinds) == 0 || slices.ContainsFunc(filter.Kinds, func(k int) bool { return !slices.Contains(privateKinds, k) }) {
+		return false, ""
+	}
+	to := filter.Tags["p"]
+	onlyOld := !slices.ContainsFunc(filter.Kinds, func(k int) bool { return k != kindOldMessage })
+	if len(to) == 0 && !onlyOld {
+		return false, "" // gift wraps that name nobody
+	}
+	if reader == "" {
+		return true, "auth-required: private messages are only for the people they name"
+	}
+	if len(to) == 0 || slices.Contains(to, reader) || (onlyOld && slices.Contains(filter.Authors, reader)) {
+		return false, ""
+	}
+	return true, "restricted: private messages are only for the people they name"
+}
+
+// leavesOut says whether the answer to filter may lack private messages only
+// because reader has not signed in. The client is then asked to, beside the answer.
+func leavesOut(reader string, filter nostr.Filter) bool {
+	return reader == "" && len(filter.Tags["p"]) > 0 &&
+		(len(filter.Kinds) == 0 || slices.ContainsFunc(filter.Kinds, func(k int) bool { return slices.Contains(privateKinds, k) }))
+}
+
+// refuseCountOfOthers refuses to count what names somebody else, or who wrote old
+// private messages. A filter without kinds counts those too.
+func refuseCountOfOthers(reader string, filter nostr.Filter) (bool, string) {
+	all := len(filter.Kinds) == 0
+	if !all && !slices.ContainsFunc(filter.Kinds, func(k int) bool { return slices.Contains(privateKinds, k) }) {
+		return false, ""
+	}
+	others := func(keys []string) bool {
+		return slices.ContainsFunc(keys, func(k string) bool { return k != reader })
+	}
+	old := all || slices.Contains(filter.Kinds, kindOldMessage)
+	if !others(filter.Tags["p"]) && (!old || len(filter.Tags["p"])+len(filter.Authors) > 0 && !others(filter.Authors)) {
+		return false, ""
+	}
+	if reader == "" {
+		return true, "auth-required: private messages are only for the people they name"
+	}
+	return true, "restricted: name other kinds to count, or only yourself"
 }
 
 // RegisterHandlers registers NIP-59 handlers with the relay
@@ -201,23 +256,40 @@ func RegisterHandlers(relay *khatru.Relay, cfg *Config) *Handler {
 		relay.OverwriteFilter = append(relay.OverwriteFilter, handler.OverwriteGiftWrapFilter())
 
 		relay.RejectCountFilter = append(relay.RejectCountFilter, rejectCount)
-
-		// Both look at the kinds a filter names. One that names none asks for
-		// gift wraps too, so the events themselves are checked as well.
-		relay.HideEvent = append(relay.HideEvent, func(ctx context.Context, evt *nostr.Event) bool {
-			return notFor(khatru.GetAuthed(ctx), evt)
-		})
-		relay.PreventBroadcast = append(relay.PreventBroadcast, func(ws *khatru.WebSocket, evt *nostr.Event) bool {
-			return notFor(ws.AuthedPublicKey, evt)
-		})
 	}
 
-	// Nothing is logged for a gift wrap: see logging.IsPrivate.
+	// Once per connection, for some clients ask their user each time.
+	var asked sync.Map // *khatru.WebSocket
+	relay.OnDisconnect = append(relay.OnDisconnect, func(ctx context.Context) { asked.Delete(khatru.GetConnection(ctx)) })
+	relay.RejectFilter = append(relay.RejectFilter, func(ctx context.Context, filter nostr.Filter) (bool, string) {
+		reader := khatru.GetAuthed(ctx)
+		if refused, msg := refuseRead(reader, filter); refused {
+			return true, msg // khatru asks, if that is why
+		}
+		if ws := khatru.GetConnection(ctx); ws != nil && leavesOut(reader, filter) {
+			if _, before := asked.LoadOrStore(ws, true); !before {
+				khatru.RequestAuth(ctx)
+			}
+		}
+		return false, ""
+	})
+	relay.RejectCountFilter = append(relay.RejectCountFilter, func(ctx context.Context, filter nostr.Filter) (bool, string) {
+		return refuseCountOfOthers(khatru.GetAuthed(ctx), filter)
+	})
+
+	// Filters can ask in many ways, by id or without kinds, so the events
+	// themselves are checked, stored ones and new ones.
+	relay.HideEvent = append(relay.HideEvent, func(ctx context.Context, evt *nostr.Event) bool {
+		return notFor(khatru.GetAuthed(ctx), evt, cfg.RequireAuthForGiftWrap)
+	})
+	relay.PreventBroadcast = append(relay.PreventBroadcast, func(ws *khatru.WebSocket, evt *nostr.Event) bool {
+		return notFor(ws.AuthedPublicKey, evt, cfg.RequireAuthForGiftWrap)
+	})
 
 	if cfg.RequireAuthForGiftWrap {
 		log.Printf("NIP-59 gift wrap enabled: recipient-gated, auth required to query")
 	} else {
-		log.Printf("NIP-59 gift wrap enabled: served by tag to any reader, no auth (threads mode)")
+		log.Printf("NIP-59 gift wrap enabled: for the people they name; those that name nobody, for any reader")
 	}
 
 	return handler

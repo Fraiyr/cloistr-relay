@@ -13,11 +13,13 @@ import (
 
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/admin"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/haven"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/management"
 )
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
+	log.SetOutput(logging.Masked(os.Stderr))
 
 	// Parse config from environment
 	port := 8080
@@ -44,7 +46,7 @@ func main() {
 
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
-		log.Fatalf("Failed to connect to database: %v", err)
+		log.Fatal("The database address cannot be parsed") // the error quotes it, password included
 	}
 	defer func() { _ = db.Close() }()
 
@@ -85,7 +87,7 @@ func main() {
 		}
 		// Pass config only (no live system - admin runs separately from relay)
 		handler.SetHavenSystem(nil, havenConfig)
-		log.Printf("HAVEN: enabled for owner %s", havenConfig.OwnerPubkey[:16])
+		log.Printf("HAVEN: enabled for owner %s", havenConfig.OwnerPubkey[:8])
 	}
 
 	mux := http.NewServeMux()

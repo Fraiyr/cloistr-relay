@@ -13,9 +13,8 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/clientip"
 )
 
-// rejectPrivate asks handlers about a private event and leaves no trace of it,
-// unless it is refused, and then no name. Every gift wrap is refused at first,
-// until its one-time key has signed in; that is no news either.
+// rejectPrivate asks handlers about a private event. Only a refusal other than
+// "sign in first" is logged, without a name.
 func rejectPrivate(ctx context.Context, logger *logging.Logger, handlers []func(context.Context, *nostr.Event) (bool, string), event *nostr.Event) (bool, string) {
 	for _, handler := range handlers {
 		if reject, msg := handler(ctx, event); reject {
@@ -32,9 +31,7 @@ func rejectPrivate(ctx context.Context, logger *logging.Logger, handlers []func(
 func RegisterObservability(relay *khatru.Relay) {
 	logger := logging.Default().WithComponent("relay")
 
-	// Connections are counted (internal/metrics) and not logged. When somebody
-	// connects is when they send something, see logging.IsGiftWrap. Only one that
-	// is refused is logged, below, with its address shortened.
+	// Connections are counted (internal/metrics). A refused one is logged, below.
 
 	// Event processing observability
 	originalRejectEvent := relay.RejectEvent
@@ -124,13 +121,10 @@ func RegisterObservability(relay *khatru.Relay) {
 	relay.RejectConnection = nil
 
 	relay.RejectConnection = append(relay.RejectConnection, func(r *http.Request) bool {
-		userAgent := r.Header.Get("User-Agent")
-
 		for _, handler := range originalRejectConnection {
 			if handler(r) {
 				logger.Warn(context.Background(), "connection rejected", map[string]interface{}{
-					"remote_ip":  clientip.Short(clientip.FromRequest(r)),
-					"user_agent": userAgent,
+					"remote_ip":  logging.ShortAddress(clientip.FromRequest(r)),
 				})
 				return true
 			}

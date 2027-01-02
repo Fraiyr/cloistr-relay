@@ -93,7 +93,7 @@ func (h *JoinHandler) RejectJoinRequest() func(ctx context.Context, event *nostr
 		if inviteCode != "" {
 			invite, err := h.store.GetInvite(ctx, inviteCode)
 			if err != nil {
-				log.Printf("membership: error looking up invite %s: %v", inviteCode, err)
+				log.Printf("membership: error looking up an invite: %v", err)
 				return true, "error: internal error validating invite"
 			}
 			if invite == nil {
@@ -134,7 +134,7 @@ func (h *JoinHandler) OnJoinRequestSaved() func(ctx context.Context, event *nost
 		// Consume invite if one was provided.
 		if inviteCode != "" {
 			if err := h.store.UseInvite(ctx, inviteCode); err != nil {
-				log.Printf("membership: failed to consume invite %s for %s: %v", inviteCode, pubkey[:8], err)
+				log.Printf("membership: failed to consume the invite of %s: %v", pubkey[:8], err)
 				// Continue anyway; the invite was validated in RejectJoinRequest.
 			}
 		}
@@ -151,7 +151,7 @@ func (h *JoinHandler) OnJoinRequestSaved() func(ctx context.Context, event *nost
 			return
 		}
 
-		log.Printf("membership: added %s as free-tier member (invite=%q)", pubkey[:8], inviteCode)
+		log.Printf("membership: added %s as free-tier member", pubkey[:8])
 		metrics.MembersJoined.Inc()
 
 		// Publish kind 8000 add-member notification.

@@ -49,7 +49,7 @@ func (rl *Relay) handleRequest(ctx context.Context, id string, eose *sync.WaitGr
 			eose.Done()
 			continue
 		}
-		ch, err := query(ctx, *filter)
+		ch, err := query(rl.WithHiding(ctx), *filter)
 		if err != nil {
 			FailRead(ctx, err)
 			done()

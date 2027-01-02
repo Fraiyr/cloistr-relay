@@ -76,8 +76,10 @@ func (h *Handler) RejectEvent() func(context.Context, *nostr.Event) (bool, strin
 		box := h.router.RouteEvent(event)
 
 		// Log routing decision
-		log.Printf("HAVEN: event %s (kind %d from %s) -> %s",
-			logging.EventID(event), event.Kind, logging.EventKey(event), box)
+		if !logging.IsPrivate(event) {
+			log.Printf("HAVEN: event %s (kind %d from %s) -> %s",
+				logging.EventID(event), event.Kind, logging.EventKey(event), box)
+		}
 
 		// If box is unknown and we're in strict mode, reject
 		if box == BoxUnknown {
@@ -225,7 +227,9 @@ func (h *Handler) OnEventSaved() func(context.Context, *nostr.Event) {
 		}
 
 		box := h.router.RouteEvent(event)
-		log.Printf("HAVEN: stored event %s in %s box", logging.EventID(event), box)
+		if !logging.IsPrivate(event) {
+			log.Printf("HAVEN: stored event %s in %s box", logging.EventID(event), box)
+		}
 	}
 }
 
@@ -464,7 +468,9 @@ func (h *MultiUserHandler) RejectEvent() func(context.Context, *nostr.Event) (bo
 		result := h.router.RouteEventForUser(ctx, event, authedPubkey)
 
 		// Log routing decision
-		if result.OwnerPubkey != "" {
+		if logging.IsPrivate(event) {
+			// not logged
+		} else if result.OwnerPubkey != "" {
 			log.Printf("HAVEN[multi]: event %s (kind %d from %s) -> %s for user %s (tier: %s)",
 				logging.EventID(event), event.Kind, logging.EventKey(event),
 				result.Box, truncateID(result.OwnerPubkey), result.Tier)
@@ -533,8 +539,10 @@ func (h *MultiUserHandler) RejectEvent() func(context.Context, *nostr.Event) (bo
 		if result.Box == BoxInbox && result.OwnerPubkey != "" && h.wotUserFilter != nil {
 			wotResult := h.wotUserFilter.ShouldAllowToInbox(ctx, event, result.OwnerPubkey)
 			if !wotResult.Allowed {
-				log.Printf("HAVEN[multi]: event %s blocked by per-user WoT for %s: %s (source: %s)",
-					logging.EventID(event), truncateID(result.OwnerPubkey), wotResult.Reason, wotResult.Source)
+				if !logging.IsPrivate(event) {
+					log.Printf("HAVEN[multi]: event %s blocked by per-user WoT for %s: %s (source: %s)",
+						logging.EventID(event), truncateID(result.OwnerPubkey), wotResult.Reason, wotResult.Source)
+				}
 				h.metrics.RecordWoTBlock(wotResult.Source)
 				h.metrics.RecordAccessDenied(result.Box, "write", "wot_blocked")
 				h.metrics.RecordEventRejected(result.Box, "wot_blocked")
@@ -665,7 +673,9 @@ func (h *MultiUserHandler) OnEventSaved() func(context.Context, *nostr.Event) {
 		authedPubkey := khatru.GetAuthed(ctx)
 		result := h.router.RouteEventForUser(ctx, event, authedPubkey)
 
-		if result.OwnerPubkey != "" {
+		if logging.IsPrivate(event) {
+			// not logged
+		} else if result.OwnerPubkey != "" {
 			log.Printf("HAVEN[multi]: stored event %s in %s box for user %s",
 				logging.EventID(event), result.Box, truncateID(result.OwnerPubkey))
 		} else {

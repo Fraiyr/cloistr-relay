@@ -186,47 +186,12 @@ func (h *Handler) RejectInvalidZapReceipt() func(context.Context, *nostr.Event) 
 	}
 }
 
-// OnZapReceiptSaved logs zap receipts for monitoring
-func (h *Handler) OnZapReceiptSaved() func(context.Context, *nostr.Event) {
-	return func(ctx context.Context, event *nostr.Event) {
-		if event.Kind != KindZapReceipt {
-			return
-		}
-
-		zr, err := ParseZapReceipt(event)
-		if err != nil {
-			return
-		}
-
-		recipient := zr.RecipientPubkey
-		if len(recipient) > 8 {
-			recipient = recipient[:8] + "..."
-		}
-
-		sender := "anonymous"
-		if zr.SenderPubkey != "" && len(zr.SenderPubkey) > 8 {
-			sender = zr.SenderPubkey[:8] + "..."
-		}
-
-		amountStr := "unknown"
-		if zr.AmountMsat > 0 {
-			sats := zr.AmountMsat / 1000
-			amountStr = fmt.Sprintf("%d sats", sats)
-		}
-
-		log.Printf("NIP-57: Zap receipt stored - %s from %s to %s", amountStr, sender, recipient)
-	}
-}
-
 // RegisterHandlers registers NIP-57 handlers with the relay
 func RegisterHandlers(relay *khatru.Relay, cfg *Config) *Handler {
 	handler := NewHandler(cfg)
 
 	// Validate zap receipts on publish
 	relay.RejectEvent = append(relay.RejectEvent, handler.RejectInvalidZapReceipt())
-
-	// Log zap receipts
-	relay.OnEventSaved = append(relay.OnEventSaved, handler.OnZapReceiptSaved())
 
 	log.Printf("NIP-57 zaps enabled (validate: %v, require bolt11: %v)",
 		cfg.ValidateReceipts, cfg.RequireBolt11)

@@ -52,7 +52,7 @@ func (a *APIHandler) RegisterRoutes(mux *http.ServeMux) {
 func (a *APIHandler) requireNIP98(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, err := ValidateNIP98Auth(r, a.adminPubkeys, a.store); err != nil {
-			log.Printf("Admin API auth failed (%s %s): %v", r.Method, r.URL.Path, err)
+			log.Printf("Admin API auth failed (%s): %v", r.Method, err)
 			apiWriteJSON(w, http.StatusUnauthorized, map[string]string{
 				"error": "unauthorized: " + err.Error(),
 			})
