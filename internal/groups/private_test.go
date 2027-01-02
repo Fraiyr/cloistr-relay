@@ -557,12 +557,24 @@ func TestWhatWasNotWrittenDownStaysHidden(t *testing.T) {
 	if _, err := p.db.Exec(`DELETE FROM private_event WHERE id = $1`, reaction.ID); err != nil {
 		t.Fatal(err)
 	}
-	again, err := groups.LoadPrivate(ctx, p.db, func() {})
-	if err != nil {
+	// What it has to write at the start fails: it serves, and hides what it knew.
+	if _, err := p.db.Exec(`CREATE FUNCTION fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'not now'; END $$;
+		CREATE TRIGGER fail BEFORE INSERT OR UPDATE ON private_event FOR EACH STATEMENT EXECUTE FUNCTION fail()`); err != nil {
 		t.Fatal(err)
 	}
+	again, err := groups.LoadPrivate(ctx, p.db, func() {})
+	if err != nil {
+		t.Fatalf("the relay does not start: %v", err)
+	}
+	if !again.Hides("", message) || !again.Hides("", reaction) {
+		t.Error("what was hidden is open after a start that could not write")
+	}
+	if _, err := p.db.Exec(`ALTER TABLE private_event DISABLE TRIGGER fail`); err != nil {
+		t.Fatal(err)
+	}
+	again.Collect(ctx)
 	if !again.Hides("", onReaction) {
-		t.Error("not written down before the relay stopped, and open after the start")
+		t.Error("not written down before the relay stopped, and not found when it could write again")
 	}
 }
 

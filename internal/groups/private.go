@@ -44,6 +44,10 @@ type Private struct {
 	unsaved  map[belonging]bool         // noted, but not written down yet
 
 	wake chan struct{} // for Run: there is something to collect
+
+	collecting sync.Mutex // one collect at a time
+	looked     belonging  // how far lookAgain has come, in the table's order
+	lookedAll  bool
 }
 
 // belonging says that an event belongs to a project.
@@ -53,6 +57,9 @@ const (
 	privateRefresh = time.Minute
 	privateRetry   = 5 * time.Second
 	privateTimeout = 20 * time.Second
+	// refreshTime is for reading all that belongs to private projects. Without it
+	// the relay does not start.
+	refreshTime = 2 * time.Minute
 
 	// listWait is how long an event waits for the lists it changes. After that the
 	// project is shut until they are read, and what comes after is not held up.
@@ -90,12 +97,8 @@ func LoadPrivate(ctx context.Context, db *sql.DB, onChange func()) (*Private, er
 	if err := p.refresh(ctx); err != nil {
 		return nil, err
 	}
-	// An event that points at one may have been stored just before the relay stopped,
-	// and not written down. So look at all of them again, once.
-	if err := p.exec(ctx, `UPDATE private_event SET followed = false WHERE followed`); err != nil {
-		return nil, err
-	}
-	// Most often there is nothing new to find. If it is much, Run goes on with it.
+	// Most often this finds nothing new and is through at once. If it is much, or
+	// fails, Run goes on with it: what is known is hidden already.
 	ctx, cancel := context.WithTimeout(ctx, privateTimeout)
 	defer cancel()
 	if p.collect(ctx) {
@@ -531,7 +534,7 @@ func (p *Private) loadLocked(ctx context.Context, only []string) error {
 
 // refresh reads which events are known to belong to private projects.
 func (p *Private) refresh(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, privateTimeout)
+	ctx, cancel := context.WithTimeout(ctx, refreshTime)
 	defer cancel()
 	began := time.Now()
 	events := map[string][]string{}
@@ -564,11 +567,14 @@ func (p *Private) refresh(ctx context.Context) error {
 // it is for what only points at one, and for counting. It may take long and nobody
 // waits for it. more says that it has not finished; where to go on is in the table.
 func (p *Private) collect(ctx context.Context) (more bool) {
+	p.collecting.Lock()
+	defer p.collecting.Unlock()
 	began := time.Now()
 	p.mu.Lock()
 	opened := p.opened
 	p.opened = nil
 	ids := slices.Collect(maps.Keys(p.projects))
+	all := slices.Clone(ids)
 	unsaved := slices.Collect(maps.Keys(p.unsaved))
 	p.mu.Unlock()
 	failed := func(err error) {
@@ -593,7 +599,8 @@ func (p *Private) collect(ctx context.Context) (more bool) {
 		}
 	}
 	// One step for each in turn: a project with very much must not hold up others.
-	for len(ids) > 0 && ctx.Err() == nil && time.Since(began) < collectFor {
+	again := !p.lookedAll
+	for (len(ids) > 0 || again) && ctx.Err() == nil && time.Since(began) < collectFor {
 		ids = slices.DeleteFunc(ids, func(id string) bool {
 			more, err := p.follow(ctx, id)
 			if err != nil {
@@ -601,8 +608,45 @@ func (p *Private) collect(ctx context.Context) (more bool) {
 			}
 			return err != nil || !more
 		})
+		if again {
+			if err := p.lookAgain(ctx); err != nil {
+				failed(err)
+				again = false // for now; where it was is kept
+			} else if p.lookedAll {
+				again = false
+				ids = all // it may have found something to follow
+			}
+		}
 	}
-	return len(ids) > 0
+	return len(ids) > 0 || again
+}
+
+// lookAgain finds once after every start what points at known events and was not
+// written down, because the relay stopped just after storing it. It does one
+// portion, from where the last one ended.
+func (p *Private) lookAgain(ctx context.Context) error {
+	tags := map[string][]string{}
+	n, last := 0, p.looked
+	if err := p.pairs(ctx, `SELECT id, project FROM private_event WHERE (id, project) > ($1, $2) ORDER BY id, project LIMIT $3`, func(evt, project string) {
+		n, last = n+1, belonging{evt, project}
+		tags[project] = append(tags[project], "e:"+evt, "E:"+evt)
+	}, p.looked.event, p.looked.project, followAtOnce); err != nil {
+		return err
+	}
+	for project, pointers := range tags {
+		if err := p.learnPointing(ctx, project, pointers); err != nil {
+			return err
+		}
+	}
+	p.looked, p.lookedAll = last, n < followAtOnce
+	return nil
+}
+
+// learnPointing keeps the events that have one of tags as belonging to the project
+// id, and still to be followed.
+func (p *Private) learnPointing(ctx context.Context, id string, tags []string) error {
+	return p.learn(ctx, id, `INSERT INTO private_event SELECT id, $1 FROM event WHERE tagvalues && $2 AND kind = ANY($3)
+		ON CONFLICT DO NOTHING RETURNING id, ''`, id, pq.Array(tags), pq.Array(pointing))
 }
 
 // collectNamed writes down the events that name the project id themselves.
@@ -655,8 +699,7 @@ func (p *Private) follow(ctx context.Context, id string) (more bool, err error) 
 	}, id, followAtOnce); err != nil || len(from) == 0 {
 		return false, err
 	}
-	if err := p.learn(ctx, id, `INSERT INTO private_event SELECT id, $1 FROM event WHERE tagvalues && $2 AND kind = ANY($3)
-		ON CONFLICT DO NOTHING RETURNING id, ''`, id, pq.Array(tags), pq.Array(pointing)); err != nil {
+	if err := p.learnPointing(ctx, id, tags); err != nil {
 		return false, err
 	}
 	return true, p.exec(ctx, `UPDATE private_event SET followed = true WHERE project = $1 AND id = ANY($2)`, id, pq.Array(from))
