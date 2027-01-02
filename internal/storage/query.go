@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/fiatjaf/eventstore/postgresql"
@@ -247,7 +248,51 @@ func (r *Reader) build(ctx context.Context, filter nostr.Filter) (string, []any,
 	if got.query == "" {
 		return "", nil, errors.New("no SQL was built for the filter")
 	}
+	if query, args, ok := newestOfKinds(filter); ok {
+		return query, args, nil
+	}
 	return got.query, got.args, nil
+}
+
+// newestOfKinds is the library's query for a filter that names several kinds and
+// nothing else but a time. For that PostgreSQL likes to walk back through all
+// events by time until it has enough, and where the kinds are rare or old it walks
+// through everything stored since: 15 s and more. This looks up the times of the
+// newest of each kind, in the index on kind and time alone, and so finds the time
+// from which on there are enough; then it reads the events from there.
+func newestOfKinds(filter nostr.Filter) (query string, args []any, ok bool) {
+	if len(filter.Kinds) < 2 || len(filter.IDs)+len(filter.Authors)+len(filter.Tags) > 0 || filter.Search != "" {
+		return "", nil, false
+	}
+	// The columns are 32 bits wide. What lies outside matches nothing, or limits
+	// nothing.
+	var kinds []int64
+	for _, kind := range filter.Kinds {
+		if kind := int64(kind); kind >= math.MinInt32 && kind <= math.MaxInt32 && !slices.Contains(kinds, kind) {
+			kinds = append(kinds, kind)
+		}
+	}
+	since, until := int64(math.MinInt32), int64(math.MaxInt32)
+	if filter.Since != nil {
+		since = max(since, int64(*filter.Since))
+	}
+	if filter.Until != nil {
+		until = min(until, int64(*filter.Until))
+	}
+	if since > math.MaxInt32 || until < math.MinInt32 {
+		return "", nil, false
+	}
+	return `WITH enough AS MATERIALIZED (
+			SELECT t.created_at FROM unnest($1::int[]) AS wanted (kind), LATERAL (
+				SELECT created_at FROM event WHERE kind = wanted.kind AND created_at >= $2 AND created_at <= $3
+				ORDER BY created_at DESC LIMIT $4
+			) t ORDER BY t.created_at DESC OFFSET $4 - 1 LIMIT 1
+		)
+		SELECT e.id, e.pubkey, e.created_at, e.kind, e.tags, e.content, e.sig FROM unnest($1::int[]) AS wanted (kind), LATERAL (
+			SELECT * FROM event WHERE kind = wanted.kind AND created_at >= COALESCE((SELECT created_at FROM enough), $2) AND created_at <= $3
+			ORDER BY created_at DESC, id LIMIT $4
+		) e ORDER BY e.created_at DESC, e.id LIMIT $4`,
+		[]any{pq.Array(kinds), since, until, filter.Limit}, true
 }
 
 type recordKey struct{}
