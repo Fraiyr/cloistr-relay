@@ -60,6 +60,7 @@ type Config struct {
 	RateLimitFiltersPerSec     int      // Filter queries per second per IP (0 = disabled)
 	RateLimitConnectionsPerSec int      // New connections per second per IP (0 = disabled)
 	MaxConnectionsPerIP        int      // Open connections per IP and pod (0 = no limit)
+	MaxQueriesPerIP            int      // Database queries running at once per IP and pod (0 = no limit)
 	MaxConnectionsExempt       []string // Addresses and ranges without that limit
 	RateLimitDistributed       bool     // Use distributed rate limiting via Redis/Dragonfly
 	RateLimitExemptKinds       []int    // Kinds exempt from event rate limiting (e.g., 24133 for NIP-46)
@@ -226,6 +227,7 @@ func Load() (*Config, error) {
 		RateLimitFiltersPerSec:     20,  // 20 queries/sec per IP
 		RateLimitConnectionsPerSec: 5,   // 5 connections/sec per IP
 		MaxConnectionsPerIP:        50,
+		MaxQueriesPerIP:            8,
 		// Private addresses: in-house clients that share one, and everybody if a
 		// proxy in front does not set X-Real-IP.
 		MaxConnectionsExempt: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "fc00::/7", "::1"},
@@ -357,6 +359,9 @@ func Load() (*Config, error) {
 		}
 	}
 
+	if v, err := strconv.Atoi(os.Getenv("MAX_QUERIES_PER_IP")); err == nil && v >= 0 {
+		cfg.MaxQueriesPerIP = v
+	}
 	if v, err := strconv.Atoi(os.Getenv("MAX_CONNECTIONS_PER_IP")); err == nil && v >= 0 {
 		cfg.MaxConnectionsPerIP = v
 	}
