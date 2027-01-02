@@ -353,8 +353,12 @@ func main() {
 	// rate limiter as a dynamic exemption checker. The store itself is safe to
 	// create before handlers — it only needs the DB connection.
 	var mgmtStore *management.Store
+	if cfg.AllowedListOnly && len(cfg.AdminPubkeys) == 0 {
+		log.Fatal("ALLOWED_LIST_ONLY needs ADMIN_PUBKEYS: nobody could put anybody into the list")
+	}
 	if len(cfg.AdminPubkeys) > 0 {
 		mgmtStore = management.NewStore(rawDB)
+		mgmtStore.AllowedOnly = cfg.AllowedListOnly
 		if err := mgmtStore.Init(); err != nil {
 			log.Fatalf("Failed to initialize management store: %v", err)
 		}

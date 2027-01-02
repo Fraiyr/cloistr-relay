@@ -40,6 +40,10 @@ type Config struct {
 	// internal/auth.Config.WriteWhitelist for what that did in production.
 	WriteWhitelistPubkeys []string
 
+	// AllowedListOnly lets only those publish whom an admin has put into the allowed
+	// list (admin page, NIP-86 allowpubkey). An empty list lets nobody.
+	AllowedListOnly bool
+
 	AuthExemptKinds []int // Kinds exempt from auth requirement (e.g., 24133 for NIP-46)
 
 	// NIP-22 Timestamp limits (in seconds)
@@ -306,6 +310,10 @@ func Load() (*Config, error) {
 	// never accidentally inherits a restriction from a WoT bypass list.
 	if writeWhitelist := os.Getenv("WRITE_WHITELIST_PUBKEYS"); writeWhitelist != "" {
 		cfg.WriteWhitelistPubkeys = parseCommaSeparated(writeWhitelist)
+	}
+
+	if only := os.Getenv("ALLOWED_LIST_ONLY"); only == "true" || only == "1" {
+		cfg.AllowedListOnly = true
 	}
 
 	// Auth exempt kinds (comma-separated, e.g., "24133" for NIP-46)

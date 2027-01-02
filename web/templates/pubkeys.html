@@ -62,9 +62,13 @@
                     <svg class="h-5 w-5 text-green-400 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
                     </svg>
-                    Allowed Pubkeys (Whitelist)
+                    Allowed Pubkeys
                 </h2>
-                <p class="mt-1 text-sm text-gray-400">When set, only these pubkeys can publish to the relay.</p>
+                {{if .Content}}
+                <p class="mt-1 text-sm text-gray-400">Only these pubkeys can publish to the relay. While the list is empty, nobody can.</p>
+                {{else}}
+                <p class="mt-1 text-sm text-gray-400">This list restricts nobody now. To let only these pubkeys publish, start the relay with ALLOWED_LIST_ONLY=true.</p>
+                {{end}}
             </div>
 
             <!-- Allow Form -->

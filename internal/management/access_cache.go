@@ -26,6 +26,7 @@ import (
 // clearing them -- an unreachable database must not silently unban everyone.
 // Before the first successful load the lists are empty, which matches the old
 // per-query behaviour on a database error (not banned, kind allowed, not exempt).
+// Only with Store.AllowedOnly nobody may publish until then.
 
 // AccessRefreshInterval is how often StartAccessRefresh reloads the lists.
 const AccessRefreshInterval = 30 * time.Second
@@ -35,10 +36,11 @@ const AccessRefreshInterval = 30 * time.Second
 const accessRefreshTimeout = 5 * time.Second
 
 type accessSets struct {
-	bannedPubkeys map[string]struct{}
-	bannedEvents  map[string]struct{}
-	exemptPubkeys map[string]struct{}
-	allowedKinds  map[int]struct{} // empty = no kind restriction
+	bannedPubkeys  map[string]struct{}
+	bannedEvents   map[string]struct{}
+	exemptPubkeys  map[string]struct{}
+	allowedPubkeys map[string]struct{}
+	allowedKinds   map[int]struct{} // empty = no kind restriction
 }
 
 var emptyAccess = &accessSets{}
@@ -71,6 +73,9 @@ func (s *Store) RefreshAccess(ctx context.Context) error {
 	}
 	if next.exemptPubkeys, err = loadStringSet(ctx, s.db, `SELECT pubkey FROM management_rate_limit_exempt_pubkeys`); err != nil {
 		return fmt.Errorf("load rate-limit exemptions: %w", err)
+	}
+	if next.allowedPubkeys, err = loadStringSet(ctx, s.db, `SELECT pubkey FROM management_allowed_pubkeys`); err != nil {
+		return fmt.Errorf("load allowed pubkeys: %w", err)
 	}
 	if next.allowedKinds, err = loadIntSet(ctx, s.db, `SELECT kind FROM management_allowed_kinds`); err != nil {
 		return fmt.Errorf("load allowed kinds: %w", err)

@@ -22,6 +22,7 @@ func freshAccessTables(t *testing.T, db *sql.DB) {
 		"DELETE FROM management_banned_events",
 		"DELETE FROM management_rate_limit_exempt_pubkeys",
 		"DELETE FROM management_allowed_kinds",
+		"DELETE FROM management_allowed_pubkeys",
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)

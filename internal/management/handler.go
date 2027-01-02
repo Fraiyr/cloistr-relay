@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"slices"
 	"net/http"
 
 	"github.com/fiatjaf/khatru"
@@ -97,8 +98,26 @@ func writeAuthError(w http.ResponseWriter, err error) {
 	})
 }
 
-// RegisterBanHandlers registers event rejection handlers for banned pubkeys and events
-func RegisterBanHandlers(relay *khatru.Relay, store *Store) {
+// RegisterBanHandlers registers event rejection handlers for banned pubkeys and events,
+// and for everybody who is not in the allowed list if store.AllowedOnly is set.
+//
+// exemptKinds need no sign-in, and nobody has to be in the list for them: the one-time
+// keys of a sign-in through a signer could not be.
+func RegisterBanHandlers(relay *khatru.Relay, store *Store, exemptKinds []int) {
+	if store.AllowedOnly {
+		relay.RejectEvent = append(relay.RejectEvent, func(ctx context.Context, event *nostr.Event) (bool, string) {
+			sender := khatru.GetAuthed(ctx)
+			if sender == "" {
+				sender = event.PubKey
+			}
+			if slices.Contains(exemptKinds, event.Kind) || store.IsPubkeyAllowed(sender) {
+				return false, ""
+			}
+			return true, "restricted: your pubkey is not on the list of this relay"
+		})
+		log.Println("Only the pubkeys in the allowed list may publish (ALLOWED_LIST_ONLY)")
+	}
+
 	// Reject events from banned pubkeys
 	relay.RejectEvent = append(relay.RejectEvent, func(ctx context.Context, event *nostr.Event) (bool, string) {
 		if store.IsPubkeyBanned(event.PubKey) {

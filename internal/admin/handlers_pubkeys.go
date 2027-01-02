@@ -21,6 +21,7 @@ func (h *Handler) handlePubkeysPage(w http.ResponseWriter, r *http.Request) {
 	h.renderPage(w, r, "pubkeys.html", PageData{
 		Title:     "Pubkey Management",
 		ActiveNav: "pubkeys",
+		Content:   h.store.AllowedOnly,
 	})
 }
 

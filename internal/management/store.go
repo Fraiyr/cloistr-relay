@@ -18,6 +18,11 @@ type Store struct {
 	// See access_cache.go.
 	accessSnap atomic.Pointer[accessSets]
 	refreshMu  sync.Mutex
+
+	// AllowedOnly makes the list of allowed pubkeys binding: see
+	// RegisterBanHandlers. Without it the list is kept and restricts nobody. Set it
+	// before the relay serves.
+	AllowedOnly bool
 }
 
 // NewStore creates a new management store with the given database connection
@@ -172,23 +177,20 @@ func (s *Store) AllowPubkey(pubkey string) error {
 		`INSERT INTO management_allowed_pubkeys (pubkey) VALUES ($1) ON CONFLICT DO NOTHING`,
 		pubkey,
 	)
-	return err
+	return s.afterWrite(err)
 }
 
 // RemoveAllowedPubkey removes a pubkey from the allowed list
 func (s *Store) RemoveAllowedPubkey(pubkey string) error {
 	_, err := s.db.Exec(`DELETE FROM management_allowed_pubkeys WHERE pubkey = $1`, pubkey)
-	return err
+	return s.afterWrite(err)
 }
 
-// IsPubkeyAllowed checks if a pubkey is in the allowed list
+// IsPubkeyAllowed checks if a pubkey may publish: with AllowedOnly if it is in the
+// allowed list, otherwise always.
 func (s *Store) IsPubkeyAllowed(pubkey string) bool {
-	var exists bool
-	err := s.db.QueryRow(
-		`SELECT EXISTS(SELECT 1 FROM management_allowed_pubkeys WHERE pubkey = $1)`,
-		pubkey,
-	).Scan(&exists)
-	return err == nil && exists
+	_, allowed := s.access().allowedPubkeys[pubkey]
+	return allowed || !s.AllowedOnly
 }
 
 // ListAllowedPubkeys returns all allowed pubkeys

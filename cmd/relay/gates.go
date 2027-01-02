@@ -74,6 +74,6 @@ func registerWriteGates(
 	r.RejectEvent = append(r.RejectEvent, storage.RejectRepublishedDeletionEvent(tombstone))
 
 	if mgmtStore != nil {
-		management.RegisterBanHandlers(r, mgmtStore)
+		management.RegisterBanHandlers(r, mgmtStore, cfg.AuthExemptKinds)
 	}
 }

@@ -17,6 +17,7 @@ For quick start and essential info, see [CLAUDE.md](../CLAUDE.md).
 | `AUTH_POLICY` | open | open, auth-read, auth-write, auth-all |
 | `ALLOWED_PUBKEYS` | - | Comma-separated. **Grants** these pubkeys a bypass of the WoT trust gate (PoW, follow-graph, rate policy). Adds privileges; restricts nobody. |
 | `WRITE_WHITELIST_PUBKEYS` | - | Comma-separated. **Restricts**: when set, only these pubkeys may write. Empty (default) means anyone authenticated may write. Set this for a single-user or invite-only relay. |
+| `ALLOWED_LIST_ONLY` | false | **Restricts**: only the pubkeys in the allowed list may publish. The list is kept on the admin page or by NIP-86 `allowpubkey` and applies at once (30 s on other pods); while it is empty, nobody may publish. Without this the list restricts nobody. Needs `ADMIN_PUBKEYS`; give a separate admin server the same value, or its page says the opposite. Kinds in `AUTH_EXEMPT_KINDS` are free, for signing in through a signer. Bans, and `WRITE_WHITELIST_PUBKEYS`, apply as well |
 | `DB_HOST/PORT/NAME/USER/PASSWORD` | - | PostgreSQL connection |
 
 ### Event Validation (NIP-22/13)
