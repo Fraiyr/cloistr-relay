@@ -462,6 +462,14 @@ func TestPrivateProjectsAreForTheirMembers(t *testing.T) {
 	}
 	p.publish(anyone, p.sign(stranger, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(other)}))
 	may("after the new owner signed anew", theirs)
+	// The same with a list from before this was noted at all.
+	if _, err := p.db.Exec(`DELETE FROM group_lists_signed`); err != nil {
+		t.Fatal(err)
+	}
+	p.publish(anyone, p.sign(stranger, 5, nostr.Tag{"a", "39002:" + pub(stranger) + ":" + id}))
+	may("after the new owner deleted a list that was not noted", onlyOwner)
+	p.publish(anyone, p.sign(stranger, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(other)}))
+	may("after they signed once more", theirs)
 	if stored(ownersList) != 0 {
 		t.Error("the new owner has signed a list, and the former owner's is not deleted as asked")
 	}

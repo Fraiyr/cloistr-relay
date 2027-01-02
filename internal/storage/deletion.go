@@ -237,13 +237,9 @@ func StoreDeletion(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 	return nil
 }
 
-// noteSigned writes down that evt, a list just stored in tx, is signed by an owner
-// who got the group from somebody: see groups.SignedTable.
-func noteSigned(ctx context.Context, tx *sql.Tx, evt *nostr.Event) error {
-	of, _, err := groupRecords(ctx, tx, evt.Tags.GetD())
-	if err != nil {
-		return err
-	}
+// noteSigned writes down that evt, a list, is signed by an owner who got the group
+// from somebody: see groups.SignedTable. of is groupRecords of its group.
+func noteSigned(ctx context.Context, tx *sql.Tx, of []*nostr.Event, evt *nostr.Event) error {
 	since, yes, err := groups.SignedSince(ctx, of, evt)
 	if err != nil || !yes {
 		return err
@@ -254,12 +250,15 @@ func noteSigned(ctx context.Context, tx *sql.Tx, evt *nostr.Event) error {
 
 // deleteWaiting deletes the lists of evt's group that their authors have asked to
 // delete while they still counted, if evt, a list just stored in tx, has put an end
-// to that.
+// to that. It notes that evt is signed.
 func deleteWaiting(ctx context.Context, tx *sql.Tx, evt *nostr.Event) error {
 	id := evt.Tags.GetD()
 	of, signed, err := groupRecords(ctx, tx, id)
 	if err != nil {
 		return err
+	}
+	if err := noteSigned(ctx, tx, of, evt); err != nil {
+		return fmt.Errorf("note a signed list: %w", err)
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id, kind, pubkey FROM event l
 		WHERE kind IN (39001, 39002) AND tagvalues && ARRAY['d:' || $1] AND pubkey <> $2 AND EXISTS (
@@ -369,6 +368,14 @@ func findTargets(ctx context.Context, tx *sql.Tx, evt *nostr.Event, names named)
 		}
 		if targets[i].keep, err = groups.StillCounts(ctx, of, t.group, t.list, evt.PubKey, signed); err != nil {
 			return nil, err
+		}
+		// A list stored before there was a note of it: this is the last moment.
+		for _, list := range of {
+			if list.ID == t.id {
+				if err := noteSigned(ctx, tx, of, list); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	return targets, nil
