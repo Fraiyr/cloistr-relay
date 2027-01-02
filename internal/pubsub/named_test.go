@@ -3,6 +3,7 @@ package pubsub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -20,7 +21,8 @@ import (
 // sent to this pod or come from another one; and who names nobody is told.
 func TestMessagesGoToWhoNamesASide(t *testing.T) {
 	r := khatru.NewRelay()
-	named.Register(r)
+	exempt := false
+	named.Register(r, func(context.Context) bool { return exempt })
 	ps := New(nil, r, nil)
 	server := httptest.NewServer(r)
 	defer server.Close()
@@ -47,6 +49,7 @@ func TestMessagesGoToWhoNamesASide(t *testing.T) {
 		"it among others":                {{Kinds: []int{1, 24133}}},
 		"a list that is too long":        {{Kinds: all, Tags: p(keys(101)...)}},
 		"a part of a key":                {{Kinds: all, Authors: []string{sender[:10]}}},
+		"the sender only":                {{Kinds: all, Authors: []string{sender}}},
 		"nobody":                         {{Kinds: all, Tags: p()}},
 		"one filter names, one does not": {{Kinds: all, Tags: p(recipient)}, {Kinds: all}},
 	} {
@@ -66,19 +69,19 @@ func TestMessagesGoToWhoNamesASide(t *testing.T) {
 		}
 	}
 
-	gets := map[string]bool{"the recipient": true, "the sender": true, "one of 100": true, "the sender, by an event": true,
-		"two filters": true, "everything": false, "everything lately": false, "somebody else": false}
+	gets := map[string]bool{"the recipient": true, "one of 100": true, "the sender, by an event": true,
+		"two filters": true, "everything": false, "everything for the recipient": false, "everything lately": false, "somebody else": false}
 	since := nostr.Now() - 10
 	subs := map[string]*nostr.Subscription{}
 	for what, filters := range map[string]nostr.Filters{
-		"the recipient":           {{Kinds: all, Tags: p(recipient)}},
-		"the sender":              {{Kinds: all, Authors: []string{sender}}},
-		"one of 100":              {{Kinds: all, Tags: p(keys(100)...)}},
-		"the sender, by an event": {{Kinds: all, Authors: []string{sender}, Tags: nostr.TagMap{"e": {stranger}}}},
-		"two filters":             {{Kinds: []int{1}}, {Kinds: all, Tags: p(recipient)}},
-		"everything":              {{}},
-		"everything lately":       {{Since: &since}},
-		"somebody else":           {{Kinds: all, Tags: p(stranger)}},
+		"the recipient":                {{Kinds: all, Tags: p(recipient)}},
+		"one of 100":                   {{Kinds: all, Tags: p(keys(100)...)}},
+		"the sender, by an event":      {{Kinds: all, Authors: []string{sender}, Tags: nostr.TagMap{"e": {stranger}}}},
+		"two filters":                  {{Kinds: []int{1}}, {Kinds: all, Tags: p(recipient)}},
+		"everything":                   {{}},
+		"everything for the recipient": {{Tags: p(recipient)}},
+		"everything lately":            {{Since: &since}},
+		"somebody else":                {{Kinds: all, Tags: p(stranger)}},
 	} {
 		sub, err := connect().Subscribe(ctx, filters)
 		if err != nil {
@@ -87,6 +90,55 @@ func TestMessagesGoToWhoNamesASide(t *testing.T) {
 		<-sub.EndOfStoredEvents
 		subs[what] = sub
 	}
+	// At most 500 different keys in what is open on one connection.
+	many := connect()
+	ask := func(first, n int) (*nostr.Subscription, string) {
+		var some []string
+		for i := range n {
+			some = append(some, fmt.Sprintf("%064x", first+i))
+		}
+		sub, err := many.Subscribe(ctx, nostr.Filters{{Kinds: all, Tags: p(some...)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case why := <-sub.ClosedReason:
+			return sub, why
+		case <-sub.EndOfStoredEvents:
+			return sub, ""
+		case <-time.After(5 * time.Second):
+			return sub, "no answer"
+		}
+	}
+	var last *nostr.Subscription
+	for i := range 5 {
+		var why string
+		if last, why = ask(i*100, 100); why != "" {
+			t.Errorf("keys %d to %d: %s", i*100, i*100+99, why)
+		}
+	}
+	if _, why := ask(0, 100); why != "" {
+		t.Errorf("the same keys again: %s", why)
+	}
+	if _, why := ask(500, 1); !strings.Contains(why, "at most 500 recipients") {
+		t.Errorf("one more: %q", why)
+	}
+	last.Unsub()
+	for i := 0; ; i++ { // given back as soon as it is closed
+		_, why := ask(500, 1)
+		if why == "" {
+			break
+		}
+		if i == 50 {
+			t.Fatalf("one closed, and still: %s", why)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	exempt = true
+	if _, why := ask(600, 100); why != "" {
+		t.Errorf("exempt: %s", why)
+	}
+
 	from := connect()
 	for _, kind := range append(all, 20_001) {
 		for _, way := range []string{"to this pod", "from another pod"} {
@@ -103,7 +155,7 @@ func TestMessagesGoToWhoNamesASide(t *testing.T) {
 			for what, sub := range subs {
 				want := gets[what]
 				if kind == 20_001 { // another fleeting kind: as ever
-					want = strings.HasPrefix(what, "everything")
+					want = strings.HasPrefix(what, "everything") // all of them match
 				}
 				got := false
 				wait := 2 * time.Second
