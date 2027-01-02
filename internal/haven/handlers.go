@@ -8,6 +8,7 @@ import (
 	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/auth"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
@@ -129,7 +130,7 @@ func (h *Handler) RejectEvent() func(context.Context, *nostr.Event) (bool, strin
 		}
 
 		// Verify event author matches authenticated pubkey for write operations
-		if authedPubkey != "" && event.PubKey != authedPubkey {
+		if authedPubkey != "" && event.PubKey != authedPubkey && !auth.SealedForAnother(authedPubkey, event) {
 			// This is handled by khatru, but double-check
 			h.metrics.RecordEventRejected(box, "pubkey_mismatch")
 			return true, "restricted: can only publish events as yourself"
@@ -553,7 +554,7 @@ func (h *MultiUserHandler) RejectEvent() func(context.Context, *nostr.Event) (bo
 		}
 
 		// Verify event author matches authenticated pubkey
-		if authedPubkey != "" && event.PubKey != authedPubkey {
+		if authedPubkey != "" && event.PubKey != authedPubkey && !auth.SealedForAnother(authedPubkey, event) {
 			h.metrics.RecordEventRejected(result.Box, "pubkey_mismatch")
 			return true, "restricted: can only publish events as yourself"
 		}
