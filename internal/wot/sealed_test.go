@@ -14,7 +14,7 @@ import (
 // They count against whoever signed in, at the rate of somebody unknown, and need
 // no proof of work, as if the one-time key itself had signed in.
 func TestSealedMessagesCountAgainstWhoSignedIn(t *testing.T) {
-	const perSecond = 3 // a new sender begins with one second's worth
+	const perSecond = 3
 	h := NewHandler(nil, nil, &Config{Policies: map[TrustLevel]TrustPolicy{
 		TrustLevelUnknown: {EventsPerSecond: perSecond, RequirePoW: true, MinPoWDifficulty: 60},
 	}})
@@ -55,15 +55,19 @@ func TestSealedMessagesCountAgainstWhoSignedIn(t *testing.T) {
 		}
 		return taken, why
 	}
-	taken, why := send(sender, 30)
-	if taken < perSecond || taken > perSecond+2 || !strings.Contains(why, "rate-limited") {
-		t.Errorf("%d of 30 taken, then %q; want about %d and a limit", taken, why, perSecond)
+	// A message to a group of ten, in one go.
+	if taken, why := send(sender, 11); taken != 11 {
+		t.Errorf("a group of ten: %d of 11 taken, %q", taken, why)
+	}
+	taken, why := send(sender, 40)
+	if rest := sealedAtOnce - 11; taken < rest || taken > rest+perSecond || !strings.Contains(why, "rate-limited") {
+		t.Errorf("then %d of 40 taken, %q; want about %d and a limit", taken, why, rest)
 	}
 	// A new connection is no new sender, and another sender has their own limit.
-	if taken, _ := send(sender, 10); taken > 2 {
+	if taken, _ := send(sender, 10); taken > perSecond {
 		t.Errorf("connected again, %d more taken", taken)
 	}
-	if taken, why := send(nostr.GeneratePrivateKey(), perSecond); taken != perSecond {
+	if taken, why := send(nostr.GeneratePrivateKey(), sealedAtOnce); taken != sealedAtOnce {
 		t.Errorf("another sender: %d taken, %q", taken, why)
 	}
 }

@@ -176,6 +176,12 @@ against whoever signed in (ban, whitelist, limits) and against their address. In
 moment the relay can see who sends to whom. It does not keep it: no line, no figure and
 no column holds who signed in to send a sealed message.
 
+A message to a group is one sealed message for each member and one for the sender. A
+sender may send 30 in one go and then 5 a second (`WOT_UNKNOWN_RATE_LIMIT`, whoever they
+are, with `WOT_ENABLED`): a group of up to 29 gets it at once. For a larger one the rest
+is answered `rate-limited`, and the app has to send those again a little later; whether
+an app does is up to it. The limit of events per address holds as well.
+
 ### Logs
 
 No line, at any level, holds passwords, tokens, names, texts, search words or

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -129,6 +130,10 @@ const collabBucketPrefix = "collab:"
 // one-time keys.
 const sealedBucketPrefix = "sealed:"
 
+// sealedAtOnce is how many of them may come in one go: one message to a group is
+// one for each member and one for the sender.
+const sealedAtOnce = 30
+
 // rateBucket is a token-bucket rate limiter for one pubkey. Tokens refill at
 // `limit` per second up to a burst of 2× limit (two seconds' worth). A
 // publish attempt costs one token; when the bucket is empty the event is
@@ -138,6 +143,7 @@ type rateBucket struct {
 	tokens   float64
 	lastTime time.Time
 	limit    float64
+	burst    float64
 }
 
 func (b *rateBucket) allow() bool {
@@ -147,9 +153,8 @@ func (b *rateBucket) allow() bool {
 	elapsed := now.Sub(b.lastTime).Seconds()
 	b.lastTime = now
 	b.tokens += elapsed * b.limit
-	burst := b.limit * 2 // two seconds' worth
-	if b.tokens > burst {
-		b.tokens = burst
+	if b.tokens > b.burst {
+		b.tokens = b.burst
 	}
 	if b.tokens < 1 {
 		return false
@@ -166,6 +171,11 @@ func (h *Handler) getOrCreateBucket(key string, eventsPerSec int) *rateBucket {
 		tokens:   float64(eventsPerSec), // start full
 		lastTime: time.Now(),
 		limit:    float64(eventsPerSec),
+		burst:    float64(eventsPerSec) * 2, // two seconds' worth
+	}
+	if strings.HasPrefix(key, sealedBucketPrefix) {
+		b.burst = max(b.burst, sealedAtOnce)
+		b.tokens = b.burst
 	}
 	actual, _ := h.rateBuckets.LoadOrStore(key, b)
 	return actual.(*rateBucket)
