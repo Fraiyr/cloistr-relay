@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,8 @@ const maxDeletionNames = 1000
 var (
 	errTooManyNames   = fmt.Errorf("invalid: a deletion can name at most %d events", maxDeletionNames)
 	errDeletionFailed = errors.New("error: could not delete, nothing was changed; try again")
+	// errListKept is for a deletion that is stored and waits: see deleteWaiting.
+	errListKept = errors.New("blocked: not deleted yet: this list counts until the new owner of the group signs one; it is deleted then")
 )
 
 // WireDeletion registers a DeletionRequest hook that handles a NIP-09 deletion
@@ -42,7 +45,7 @@ var (
 func WireDeletion(r *khatru.Relay, db *sql.DB, after ...func(context.Context, *nostr.Event) error) {
 	r.DeletionRequest = append(r.DeletionRequest, func(ctx context.Context, evt *nostr.Event) error {
 		err := StoreDeletion(ctx, db, evt)
-		if err == nil || err == eventstore.ErrDupEvent || err == errTooManyNames {
+		if err == nil || err == eventstore.ErrDupEvent || err == errTooManyNames || err == errListKept {
 			return err
 		}
 		log.Printf("deletion %s failed, nothing changed: %v", logging.EventID(evt), err)
@@ -69,7 +72,7 @@ func (a address) name() string { return fmt.Sprintf("a %d:%s", a.kind, a.d) }
 type target struct {
 	id   string
 	name string
-	keep bool // a hand-over, or a list from before one: see groups.IsHandOver, HandedOverFrom
+	keep bool // a hand-over, or a list from before one: see groups.IsHandOver, StillCounts
 
 	list  int    // its kind, if it is a list of a group
 	group string // and which
@@ -200,10 +203,7 @@ func StoreDeletion(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 		if gate.Abandoned() {
 			return ErrReplaceAbandoned
 		}
-		if _, err := tx.ExecContext(ctx, `
-			WITH gone AS (DELETE FROM event WHERE id = ANY($1) RETURNING id, kind)
-			INSERT INTO deleted_event (id, kind, deleted_at) SELECT id, kind, $2 FROM gone
-			ON CONFLICT (id) DO NOTHING`, pq.Array(ids), time.Now().Unix()); err != nil {
+		if err := deleteAndRemember(ctx, tx, ids); err != nil {
 			return fmt.Errorf("delete events: %w", err)
 		}
 	}
@@ -225,6 +225,9 @@ func StoreDeletion(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 		return fmt.Errorf("commit: %w", err)
 	}
 	committed = true
+	if len(ids) == 0 && slices.ContainsFunc(targets, func(t target) bool { return t.keep && t.list != 0 }) {
+		return errListKept // also when it is sent again
+	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return eventstore.ErrDupEvent
 	}
@@ -232,6 +235,60 @@ func StoreDeletion(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 		khatru.Note(ctx, text)
 	}
 	return nil
+}
+
+// deleteWaiting deletes the lists of evt's group that their authors have asked to
+// delete while they still counted, if evt, a list just stored in tx, has put an end
+// to that.
+func deleteWaiting(ctx context.Context, tx *sql.Tx, evt *nostr.Event) error {
+	id := evt.Tags.GetD()
+	rows, err := tx.QueryContext(ctx, `SELECT id, kind, pubkey FROM event l
+		WHERE kind IN (39001, 39002) AND tagvalues && ARRAY['d:' || $1] AND pubkey <> $2 AND EXISTS (
+			SELECT 1 FROM event x WHERE x.kind = 5 AND x.pubkey = l.pubkey AND (x.tagvalues && ARRAY['e:' || l.id]
+				OR (x.tagvalues && ARRAY['a:' || l.kind || ':' || l.pubkey || ':' || $1] AND x.created_at >= l.created_at)))`, id, evt.PubKey)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	type list struct {
+		id, author string
+		kind       int
+	}
+	var asked []list
+	for rows.Next() {
+		var l list
+		if err := rows.Scan(&l.id, &l.kind, &l.author); err != nil {
+			return err
+		}
+		asked = append(asked, l)
+	}
+	if err := rows.Err(); err != nil || len(asked) == 0 {
+		return err
+	}
+	of, err := groupRecords(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for _, l := range asked {
+		counts, err := groups.StillCounts(ctx, of, id, l.kind, l.author)
+		if err != nil {
+			return err
+		}
+		if !counts {
+			ids = append(ids, l.id)
+		}
+	}
+	return deleteAndRemember(ctx, tx, ids)
+}
+
+// deleteAndRemember deletes events so that they cannot be stored again.
+func deleteAndRemember(ctx context.Context, tx *sql.Tx, ids []string) error {
+	_, err := tx.ExecContext(ctx, `
+		WITH gone AS (DELETE FROM event WHERE id = ANY($1) RETURNING id, kind)
+		INSERT INTO deleted_event (id, kind, deleted_at) SELECT id, kind, $2 FROM gone
+		ON CONFLICT (id) DO NOTHING`, pq.Array(ids), time.Now().Unix())
+	return err
 }
 
 func findTargets(ctx context.Context, tx *sql.Tx, evt *nostr.Event, names named) ([]target, error) {
@@ -295,16 +352,16 @@ func findTargets(ctx context.Context, tx *sql.Tx, evt *nostr.Event, names named)
 		if err != nil {
 			return nil, err
 		}
-		if targets[i].keep, err = groups.HandedOverFrom(ctx, of, t.group, t.list, evt.PubKey); err != nil {
+		if targets[i].keep, err = groups.StillCounts(ctx, of, t.group, t.list, evt.PubKey); err != nil {
 			return nil, err
 		}
 	}
 	return targets, nil
 }
 
-// groupRecords reads what says who owns the group id and who its admins are.
+// groupRecords reads the details and lists of the group id.
 func groupRecords(ctx context.Context, tx *sql.Tx, id string) (records []*nostr.Event, err error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, pubkey, created_at, kind, tags FROM event WHERE kind IN (39000, 39001) AND tagvalues && ARRAY['d:' || $1]`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT id, pubkey, created_at, kind, tags FROM event WHERE kind IN (39000, 39001, 39002) AND tagvalues && ARRAY['d:' || $1]`, id)
 	if err != nil {
 		return nil, err
 	}

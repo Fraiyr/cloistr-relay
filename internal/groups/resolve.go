@@ -224,17 +224,22 @@ func IsAuthorizedMetadataWriter(ctx context.Context, q EventQuerier, dTag string
 	return false, nil
 }
 
-// HandedOverFrom says whether the group dTag was handed over and pubkey may no
-// longer write its list of this kind, going by its details and admin lists. Their
-// lists stay then, for as they stood they count until the new owner signs one:
-// without the newest an older one would count again. An owner of a group that was
-// never handed over, or is gone, may delete what is theirs.
-func HandedOverFrom(ctx context.Context, lists []*nostr.Event, dTag string, kind int, pubkey string) (bool, error) {
-	_, since, err := resolveOwnerSince(ctx, records(lists), dTag)
+// StillCounts says whether a list of the group dTag that pubkey signed counts only
+// because nobody has signed one since the group was handed over, going by all its
+// details and lists. It has to stay then: without the newest an older one would
+// count again. Once the new owner has signed either list, those from before count
+// for nothing (see listsHandedOver), and who signed one may delete it, as may
+// anybody in a group that was never handed over or is gone.
+func StillCounts(ctx context.Context, all []*nostr.Event, dTag string, kind int, pubkey string) (bool, error) {
+	recs := records(all)
+	owner, since, err := resolveOwnerSince(ctx, recs, dTag)
 	if err != nil || since == notTransferred {
 		return false, err
 	}
-	may, err := IsAuthorizedMetadataWriter(ctx, records(lists), dTag, kind, pubkey)
+	if latestEventFrom(recs.ofKind(KindGroupAdmins), owner, since) != nil || latestEventFrom(recs.ofKind(KindGroupMembers), owner, since) != nil {
+		return false, nil
+	}
+	may, err := IsAuthorizedMetadataWriter(ctx, recs, dTag, kind, pubkey)
 	return !may, err
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/commitgate"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/groups"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/handlers"
 )
 
@@ -169,6 +170,11 @@ func ReplaceEvent(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return eventstore.ErrDupEvent
+	}
+	if evt.Kind == groups.KindGroupAdmins || evt.Kind == groups.KindGroupMembers {
+		if err := deleteWaiting(ctx, tx, evt); err != nil {
+			return fmt.Errorf("delete lists of a former owner: %w", err)
+		}
 	}
 
 	if !gate.ClaimCommit() {

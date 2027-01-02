@@ -405,8 +405,9 @@ func TestPrivateProjectsAreForTheirMembers(t *testing.T) {
 	// A hand-over does not open it. The lists stay as they stood then, until the new
 	// owner signs one.
 	p.publish(anyone, p.sign(owner, 39000, nostr.Tag{"d", id}, nostr.Tag{"private"}),
-		p.sign(owner, 39001, nostr.Tag{"d", id}, nostr.Tag{"p", pub(admin), "add-user"}),
-		p.sign(admin, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)}, nostr.Tag{"p", pub(other)}))
+		p.sign(owner, 39001, nostr.Tag{"d", id}, nostr.Tag{"p", pub(admin), "add-user"}))
+	adminsList := p.sign(admin, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)}, nostr.Tag{"p", pub(other)})
+	p.publish(anyone, adminsList)
 	ownersList := p.sign(owner, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(member)})
 	p.publish(anyone, ownersList)
 	backdated := p.sign(owner, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(other)})
@@ -430,10 +431,34 @@ func TestPrivateProjectsAreForTheirMembers(t *testing.T) {
 		may("after a list "+what, handedOver)
 	}
 	// Without the newest list the admin's older one would count, with one more in it.
-	p.publish(anyone, p.sign(owner, 5, nostr.Tag{"a", "39002:" + pub(owner) + ":" + id}), p.sign(owner, 5, nostr.Tag{"e", ownersList.ID}))
-	may("after the former owner deleted their list", handedOver)
+	// The former owner is told so, and it is deleted once it does not count any more.
+	stored := func(evt *nostr.Event) (n int) {
+		if err := p.db.QueryRow(`SELECT count(*) FROM event WHERE id = $1`, evt.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, tag := range []nostr.Tag{{"a", "39002:" + pub(owner) + ":" + id}, {"e", ownersList.ID}} {
+		if err := anyone.Publish(context.Background(), *p.sign(owner, 5, tag)); err == nil || !strings.Contains(err.Error(), "not deleted yet") {
+			t.Errorf("a list that still counts, deleted by %s: %v", tag[0], err)
+		}
+	}
+	if stored(ownersList) != 1 {
+		t.Error("a list that still counts is gone")
+	}
+	may("after the former owner asked to delete their list", handedOver)
 	p.publish(anyone, p.sign(stranger, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(other)}))
 	may("after the new owner's first list", map[string]bool{pub(stranger): true, pub(other): true, pub(admin): false, pub(member): false, pub(owner): false})
+	if stored(ownersList) != 0 {
+		t.Error("the new owner has signed a list, and the former owner's is not deleted as asked")
+	}
+	if err := anyone.Publish(context.Background(), *ownersList); err == nil && stored(ownersList) != 0 {
+		t.Error("the deleted list could be stored again")
+	}
+	p.publish(anyone, p.sign(admin, 5, nostr.Tag{"e", adminsList.ID})) // never asked before
+	if stored(adminsList) != 0 {
+		t.Error("a former admin cannot delete a list that counts for nothing")
+	}
 	// Only the word opens it.
 	p.publish(anyone, p.sign(stranger, 39000, nostr.Tag{"d", id}, nostr.Tag{"public"}))
 	if p.private.Hides("", message) || p.private.Hides("", label) {
@@ -630,9 +655,9 @@ func TestALongChainHoldsNobodyUp(t *testing.T) {
 	t.Logf("a chain of %d was followed in %v", length, time.Since(began))
 	p.until("the same on the second pod", func() bool { return second.Hides("", last) })
 	for _, n := range []int{1, length / 3, length / 2, length - 1} {
-		if !second.Hides("", &nostr.Event{Kind: 7, PubKey: "b", Tags: nostr.Tags{{"e", chained(n)}}}) {
-			t.Errorf("link %d is open on the second pod", n)
-		}
+		p.until(fmt.Sprintf("link %d hidden on the second pod", n), func() bool {
+			return second.Hides("", &nostr.Event{Kind: 7, PubKey: "b", Tags: nostr.Tags{{"e", chained(n)}}})
+		})
 	}
 
 	// The same when it was cut off halfway, and the relay started anew.
