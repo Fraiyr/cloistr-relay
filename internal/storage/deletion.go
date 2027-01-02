@@ -72,7 +72,7 @@ func (a address) name() string { return fmt.Sprintf("a %d:%s", a.kind, a.d) }
 type target struct {
 	id   string
 	name string
-	keep bool // a hand-over, or a list from before one: see groups.IsHandOver, StillCounts
+	keep bool // a hand-over, or a list from before one: see groups.IsHandOver, Lists.Keeps
 
 	list  int    // its kind, if it is a list of a group
 	group string // and which
@@ -206,6 +206,15 @@ func StoreDeletion(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 		if err := deleteAndRemember(ctx, tx, ids); err != nil {
 			return fmt.Errorf("delete events: %w", err)
 		}
+		changed := map[string]bool{}
+		for _, t := range targets {
+			if t.group != "" && !t.keep && !changed[t.group] {
+				changed[t.group] = true
+				if _, err := groups.UpdateLists(ctx, tx, t.group, nil); err != nil {
+					return fmt.Errorf("write down who is in a group: %w", err)
+				}
+			}
+		}
 	}
 	if gate.Abandoned() {
 		return ErrReplaceAbandoned
@@ -237,64 +246,36 @@ func StoreDeletion(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 	return nil
 }
 
-// noteSigned writes down that evt, a list, is signed by an owner who got the group
-// from somebody: see groups.SignedTable. of is groupRecords of its group.
-func noteSigned(ctx context.Context, tx *sql.Tx, of []*nostr.Event, evt *nostr.Event) error {
-	since, yes, err := groups.SignedSince(ctx, of, evt)
-	if err != nil || !yes {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO group_lists_signed VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET since = EXCLUDED.since`, evt.Tags.GetD(), int64(since))
-	return err
-}
-
 // deleteWaiting deletes the lists of evt's group that their authors have asked to
-// delete while they still counted, if evt, a list or a hand-over just stored in tx,
-// has put an end to that. It notes that a list is signed.
-func deleteWaiting(ctx context.Context, tx *sql.Tx, evt *nostr.Event) error {
-	id := evt.Tags.GetD()
-	of, signed, err := groupRecords(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	if evt.Kind != groups.KindGroupMetadata {
-		if err := noteSigned(ctx, tx, of, evt); err != nil {
-			return fmt.Errorf("note a signed list: %w", err)
-		}
-	}
+// delete while they were kept, if evt, a list or a hand-over just stored in tx, has
+// put an end to that. lists is who is in the group now.
+func deleteWaiting(ctx context.Context, tx *sql.Tx, evt *nostr.Event, lists *groups.Lists) error {
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM event l
 		WHERE kind IN (39001, 39002) AND tagvalues && ARRAY['d:' || $1] AND pubkey <> $2 AND EXISTS (
 			SELECT 1 FROM event x WHERE x.kind = 5 AND x.pubkey = l.pubkey AND (x.tagvalues && ARRAY['e:' || l.id]
-				OR (x.tagvalues && ARRAY['a:' || l.kind || ':' || l.pubkey || ':' || $1] AND x.created_at >= l.created_at)))`, id, evt.PubKey)
+				OR (x.tagvalues && ARRAY['a:' || l.kind || ':' || l.pubkey || ':' || $1] AND x.created_at >= l.created_at)))`, evt.Tags.GetD(), evt.PubKey)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
-	asked := map[string]bool{}
+	var ids []string
 	for rows.Next() {
-		var list string
-		if err := rows.Scan(&list); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return err
 		}
-		asked[list] = true
+		if !lists.Keeps(id) {
+			ids = append(ids, id)
+		}
 	}
-	if err := rows.Err(); err != nil || len(asked) == 0 {
+	if err := rows.Err(); err != nil || len(ids) == 0 {
 		return err
 	}
-	var ids []string
-	for _, list := range of {
-		if !asked[list.ID] {
-			continue
-		}
-		counts, err := groups.StillCounts(ctx, of, list, signed)
-		if err != nil {
-			return err
-		}
-		if !counts {
-			ids = append(ids, list.ID)
-		}
+	if err := deleteAndRemember(ctx, tx, ids); err != nil {
+		return err
 	}
-	return deleteAndRemember(ctx, tx, ids)
+	_, err = groups.UpdateLists(ctx, tx, evt.Tags.GetD(), nil)
+	return err
 }
 
 // deleteAndRemember deletes events so that they cannot be stored again.
@@ -326,8 +307,11 @@ func findTargets(ctx context.Context, tx *sql.Tx, evt *nostr.Event, names named)
 			if name := nameOf(id, kind, tags); names.all[name] {
 				handOver := groups.IsHandOver(&nostr.Event{Kind: kind, PubKey: evt.PubKey, Tags: tags})
 				t := target{id: id, name: name, keep: handOver}
-				if kind == groups.KindGroupAdmins || kind == groups.KindGroupMembers {
+				switch kind {
+				case groups.KindGroupAdmins, groups.KindGroupMembers:
 					t.list, t.group = kind, tags.GetD()
+				case groups.KindGroupMetadata:
+					t.group = tags.GetD()
 				}
 				targets = append(targets, t)
 			}
@@ -359,50 +343,24 @@ func findTargets(ctx context.Context, tx *sql.Tx, evt *nostr.Event, names named)
 			return nil, err
 		}
 	}
+	var of []string
+	for _, t := range targets {
+		if t.group != "" {
+			of = append(of, t.group)
+		}
+	}
+	if err := groups.LockGroups(ctx, tx, of...); err != nil {
+		return nil, err
+	}
 	for i, t := range targets {
 		if t.list == 0 {
 			continue
 		}
-		of, signed, err := groupRecords(ctx, tx, t.group)
+		lists, err := groups.UpdateLists(ctx, tx, t.group, nil)
 		if err != nil {
 			return nil, err
 		}
-		for _, list := range of {
-			if list.ID != t.id {
-				continue
-			}
-			if targets[i].keep, err = groups.StillCounts(ctx, of, list, signed); err != nil {
-				return nil, err
-			}
-			// A list stored before there was a note of it: this is the last moment.
-			if err := noteSigned(ctx, tx, of, list); err != nil {
-				return nil, err
-			}
-		}
+		targets[i].keep = lists.Keeps(t.id)
 	}
 	return targets, nil
-}
-
-// groupRecords reads the details and lists of the group id, and what is noted in
-// groups.SignedTable.
-func groupRecords(ctx context.Context, tx *sql.Tx, id string) (records []*nostr.Event, signed nostr.Timestamp, err error) {
-	signed = groups.NotSigned
-	if err := tx.QueryRowContext(ctx, `SELECT since FROM group_lists_signed WHERE id = $1`, id).Scan((*int64)(&signed)); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, 0, err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, pubkey, created_at, kind, tags FROM event WHERE kind IN (39000, 39001, 39002) AND tagvalues && ARRAY['d:' || $1]`, id)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var evt nostr.Event
-		var at int64
-		if err := rows.Scan(&evt.ID, &evt.PubKey, &at, &evt.Kind, &evt.Tags); err != nil {
-			return nil, 0, err
-		}
-		evt.CreatedAt = nostr.Timestamp(at)
-		records = append(records, &evt)
-	}
-	return records, signed, rows.Err()
 }

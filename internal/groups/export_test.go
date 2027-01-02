@@ -18,3 +18,6 @@ func (p *Private) RefreshMuchLater(ctx context.Context) error {
 
 // Collect is the other half of it.
 func (p *Private) Collect(ctx context.Context) { p.collect(ctx) }
+
+// Load reads all lists anew, as Run does once a minute.
+func (p *Private) Load(ctx context.Context) error { return p.load(ctx) }

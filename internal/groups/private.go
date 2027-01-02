@@ -3,12 +3,10 @@ package groups
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"log"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -77,8 +75,10 @@ const (
 // marked private, since only the word "public" opens one again, and which events
 // belong to them, since a deletion still names its event when that is gone.
 func EnsurePrivateTables(db *sql.DB) error {
-	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS private_project (id text PRIMARY KEY);
-		CREATE TABLE IF NOT EXISTS private_event (id text NOT NULL, project text NOT NULL, followed boolean NOT NULL DEFAULT false, PRIMARY KEY (id, project));
+	if err := EnsureLists(context.Background(), db); err != nil {
+		return fmt.Errorf("create private project tables: %w", err)
+	}
+	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS private_event (id text NOT NULL, project text NOT NULL, followed boolean NOT NULL DEFAULT false, PRIMARY KEY (id, project));
 		CREATE INDEX IF NOT EXISTS private_event_project ON private_event (project);
 		CREATE INDEX IF NOT EXISTS private_event_open ON private_event (project) WHERE NOT followed`)
 	if err != nil {
@@ -389,25 +389,6 @@ func (p *Private) countHidden(ctx context.Context, reader string, filter nostr.F
 	return n, err
 }
 
-func (p *Private) read(ctx context.Context, query string, args ...any) ([]*nostr.Event, error) {
-	rows, err := p.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var events []*nostr.Event
-	for rows.Next() {
-		var evt nostr.Event
-		var at int64
-		if err := rows.Scan(&evt.ID, &evt.PubKey, &at, &evt.Kind, &evt.Tags); err != nil {
-			return nil, err
-		}
-		evt.CreatedAt = nostr.Timestamp(at)
-		events = append(events, &evt)
-	}
-	return events, rows.Err()
-}
-
 // records are the details and lists of one project, read whole before.
 type records []*nostr.Event
 
@@ -446,6 +427,12 @@ func (p *Private) loadLocked(ctx context.Context, only []string) error {
 	ctx, cancel := context.WithTimeout(ctx, privateTimeout)
 	defer cancel()
 
+	// All as of one moment.
+	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	known := map[string]bool{}
 	which, tags := ``, []string(nil)
 	args := []any{pq.Array([]int{KindGroupMetadata, KindGroupAdmins, KindGroupMembers})}
@@ -455,13 +442,22 @@ func (p *Private) loadLocked(ctx context.Context, only []string) error {
 		}
 		which, args = ` AND tagvalues && $2`, append(args, pq.Array(tags))
 	}
-	if err := p.pairs(ctx, `SELECT id, '' FROM private_project WHERE $1::text[] IS NULL OR id = ANY($1)`, func(id, _ string) { known[id] = true }, pq.Array(only)); err != nil {
+	if err := pairs(ctx, tx, `SELECT id, '' FROM private_project WHERE $1::text[] IS NULL OR id = ANY($1)`, func(id, _ string) { known[id] = true }, pq.Array(only)); err != nil {
 		return err
 	}
-	all, err := p.read(ctx, `SELECT id, pubkey, created_at, kind, tags FROM event WHERE kind = ANY($1)`+which, args...)
+	rows, err := tx.QueryContext(ctx, `SELECT id, pubkey, created_at, kind, tags FROM event WHERE kind = ANY($1)`+which, args...)
 	if err != nil {
 		return err
 	}
+	all, err := scanRecords(rows)
+	if err != nil {
+		return err
+	}
+	lists, err := allLists(ctx, tx, only)
+	if err != nil {
+		return err
+	}
+	_ = tx.Rollback() // it has read all
 	byID := map[string]records{}
 	for id := range known {
 		byID[id] = nil
@@ -470,23 +466,10 @@ func (p *Private) loadLocked(ctx context.Context, only []string) error {
 		id := evt.Tags.GetD()
 		byID[id] = append(byID[id], evt)
 	}
-	signed := map[string]nostr.Timestamp{}
-	var broken error
-	if err := p.pairs(ctx, `SELECT id, since::text FROM group_lists_signed WHERE $1::text[] IS NULL OR id = ANY($1)`, func(id, since string) {
-		at, err := strconv.ParseInt(since, 10, 64)
-		broken = errors.Join(broken, err)
-		signed[id] = nostr.Timestamp(at)
-	}, pq.Array(only)); err != nil || broken != nil {
-		return errors.Join(err, broken)
-	}
 	projects := map[string]map[string]bool{}
 	var opened []string
 	for id, recs := range byID {
-		lastSigned, noted := signed[id]
-		if !noted {
-			lastSigned = NotSigned
-		}
-		private, members, err := whoMayRead(ctx, id, recs, known[id], lastSigned)
+		private, members, err := whoMayRead(ctx, id, recs, known[id], lists[id])
 		if err != nil {
 			return err
 		}
@@ -732,7 +715,13 @@ func (p *Private) exec(ctx context.Context, query string, args ...any) error {
 }
 
 func (p *Private) pairs(ctx context.Context, query string, take func(a, b string), args ...any) error {
-	rows, err := p.db.QueryContext(ctx, query, args...)
+	return pairs(ctx, p.db, query, take, args...)
+}
+
+func pairs(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, query string, take func(a, b string), args ...any) error {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -753,27 +742,22 @@ func marked(evt *nostr.Event, mark string) bool {
 	return slices.ContainsFunc(evt.Tags, func(tag nostr.Tag) bool { return len(tag) > 0 && tag[0] == mark })
 }
 
-// whoMayRead decides about one project from its records. before says that it was
-// private: then only "public" opens it, not a missing mark or missing details.
-// Lists count from when today's owner got the project; until they have signed one,
-// see listsHandedOver.
-func whoMayRead(ctx context.Context, id string, recs records, before bool, signed nostr.Timestamp) (private bool, members map[string]bool, err error) {
-	owner, since, err := resolveOwnerSince(ctx, recs, id)
+// whoMayRead decides about one project from its records and lists, which is what was
+// written down of it. before says that it was private: then only "public" opens it,
+// not a missing mark or missing details, and only the word of today's owner. What the
+// one before them said was theirs to say, and today's may have taken it back in
+// details that are deleted.
+func whoMayRead(ctx context.Context, id string, recs records, before bool, lists *Lists) (private bool, members map[string]bool, err error) {
+	owner, since, err := lists.ownerSince(ctx, recs, id)
 	if err != nil {
 		return true, nil, err
 	}
 	details := latestEventFrom(recs.ofKind(KindGroupMetadata), owner, since)
-	if details == nil { // nothing by the new owner yet: the hand-over speaks
-		for _, evt := range recs.ofKind(KindGroupMetadata) {
-			if details == nil || evt.CreatedAt > details.CreatedAt {
-				details = evt
-			}
-		}
-	}
-	switch {
+	switch newest := newestOf(recs.ofKind(KindGroupMetadata)); {
 	case details != nil && marked(details, "private"):
 	case details != nil && marked(details, "public"):
 		return false, nil, nil
+	case details == nil && newest != nil && marked(newest, "private"): // the hand-over speaks
 	case !before:
 		return false, nil, nil
 	}
@@ -782,102 +766,14 @@ func whoMayRead(ctx context.Context, id string, recs records, before bool, signe
 		return true, members, nil
 	}
 	members[owner] = true
-	add := func(list *nostr.Event) {
-		if list == nil {
-			return
-		}
-		for _, tag := range list.Tags {
-			if len(tag) > 1 && tag[0] == "p" && tag[1] != "" {
-				members[tag[1]] = true
-			}
+	now, err := lists.after(ctx, recs, id, nil)
+	if err != nil {
+		return true, nil, err
+	}
+	for _, list := range []List{now.Admins, now.Members} {
+		for _, person := range list.People {
+			members[person] = true
 		}
 	}
-	admins := latestEventFrom(recs.ofKind(KindGroupAdmins), owner, since)
-	var counts []*nostr.Event
-	for _, evt := range recs.ofKind(KindGroupMembers) {
-		may, err := IsAuthorizedMetadataWriter(ctx, recs, id, KindGroupMembers, evt.PubKey)
-		if err != nil {
-			return true, nil, err
-		}
-		if may && evt.CreatedAt > since {
-			counts = append(counts, evt)
-		}
-	}
-	list := newestOf(counts)
-	if admins == nil && list == nil && signed != since {
-		admins, list = listsHandedOver(recs, owner, since)
-	}
-	add(admins)
-	add(list)
 	return true, members, nil
-}
-
-// listsHandedOver returns the lists as they stood when owner got the project at
-// since. They count until owner has signed either list. What the former owner
-// signs later does not: it is dated later, or refused (RejectExternalMetadata),
-// whatever its date. Nor does what was signed before the former owner had the
-// project: under them it may have counted for nothing any more, and with it
-// somebody who was taken out would be back.
-func listsHandedOver(recs records, owner string, since nostr.Timestamp) (admins, members *nostr.Event) {
-	former, from, ok := formerOwner(recs, owner, since)
-	if !ok {
-		return nil, nil
-	}
-	admins = newestOf(between(recs.ofKind(KindGroupAdmins), from, since))
-	if admins != nil && admins.PubKey != former {
-		return nil, nil
-	}
-	members = newestOf(between(recs.ofKind(KindGroupMembers), from, since))
-	if members != nil && members.PubKey != former && !mayWriteMembers(admins, members.PubKey) {
-		members = nil
-	}
-	return admins, members
-}
-
-// formerOwner returns who handed the project to owner at since, and when they had
-// got it themselves: notTransferred if they created it. Not ok: that cannot be
-// told, and nothing from before may count.
-func formerOwner(recs records, owner string, since nostr.Timestamp) (former string, from nostr.Timestamp, ok bool) {
-	details := recs.ofKind(KindGroupMetadata)
-	for _, evt := range details {
-		if evt.CreatedAt == since && evt.PubKey != owner && getTagValue(evt, "transfer-to") == owner {
-			former = evt.PubKey
-		}
-	}
-	if former == "" {
-		return "", 0, false
-	}
-	from = notTransferred
-	for _, evt := range details {
-		if evt.PubKey != former && evt.CreatedAt < since && evt.CreatedAt > from && getTagValue(evt, "transfer-to") == former {
-			from = evt.CreatedAt
-		}
-	}
-	if from != notTransferred {
-		return former, from, true
-	}
-	if match := ownerPattern.FindStringSubmatch(details[0].Tags.GetD()); match != nil {
-		return former, from, strings.HasPrefix(former, match[1])
-	}
-	return former, from, earliestEvent(details).PubKey == former
-}
-
-// between returns the events dated after from and no later than until.
-func between(events []*nostr.Event, from, until nostr.Timestamp) (some []*nostr.Event) {
-	for _, evt := range events {
-		if evt.CreatedAt > from && evt.CreatedAt <= until {
-			some = append(some, evt)
-		}
-	}
-	return some
-}
-
-// newestOf returns the newest of events, nil if there are none.
-func newestOf(events []*nostr.Event) (newest *nostr.Event) {
-	for _, evt := range events {
-		if newest == nil || evt.CreatedAt > newest.CreatedAt || evt.CreatedAt == newest.CreatedAt && evt.ID > newest.ID {
-			newest = evt
-		}
-	}
-	return newest
 }

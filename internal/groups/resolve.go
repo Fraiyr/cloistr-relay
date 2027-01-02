@@ -224,43 +224,6 @@ func IsAuthorizedMetadataWriter(ctx context.Context, q EventQuerier, dTag string
 	return false, nil
 }
 
-// StillCounts says whether list counts only because nobody has signed one since its
-// group was handed over, or an older one would if it were gone, going by all the
-// details and lists of the group. It has to stay then. Once the new owner has signed
-// either list, or hands the group on, it counts for nothing (see listsHandedOver),
-// and who signed it may delete it, as may anybody in a group that was never handed
-// over or is gone.
-//
-// signed is what was noted in SignedTable for the group, NotSigned if nothing.
-func StillCounts(ctx context.Context, all []*nostr.Event, list *nostr.Event, signed nostr.Timestamp) (bool, error) {
-	recs := records(all)
-	owner, since, err := resolveOwnerSince(ctx, recs, list.Tags.GetD())
-	if err != nil || since == notTransferred || signed == since {
-		return false, err
-	}
-	if latestEventFrom(recs.ofKind(KindGroupAdmins), owner, since) != nil || latestEventFrom(recs.ofKind(KindGroupMembers), owner, since) != nil {
-		return false, nil
-	}
-	_, from, ok := formerOwner(recs, owner, since)
-	return ok && list.CreatedAt > from && list.CreatedAt <= since, nil
-}
-
-// SignedTable creates the table that notes for a group when the owner got it who has
-// signed a list since. The lists from before count for nothing from then on, for
-// good: also when the new owner deletes theirs again, which they may. Then nobody
-// but the owner is in the group until they sign anew.
-const SignedTable = `CREATE TABLE IF NOT EXISTS group_lists_signed (id text PRIMARY KEY, since bigint NOT NULL)`
-
-// NotSigned stands for a group of which nothing is noted in SignedTable.
-const NotSigned nostr.Timestamp = -2
-
-// SignedSince says whether list is signed by an owner who got the group from
-// somebody, and when they did, which is to be noted in SignedTable.
-func SignedSince(ctx context.Context, all []*nostr.Event, list *nostr.Event) (since nostr.Timestamp, yes bool, err error) {
-	owner, since, err := resolveOwnerSince(ctx, records(all), list.Tags.GetD())
-	return since, err == nil && since != notTransferred && owner == list.PubKey && list.CreatedAt > since, err
-}
-
 // isDelegatedMemberWriter checks whether pubkey has add-user or remove-user
 // permission in the latest kind 39001 the owner signed for this group after
 // since. One from an earlier time as the owner does not count: whoever had the

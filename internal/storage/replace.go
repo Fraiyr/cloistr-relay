@@ -100,6 +100,13 @@ func ReplaceEvent(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 		return ErrReplaceAbandoned
 	}
 
+	ofGroup := evt.Kind == groups.KindGroupMetadata || evt.Kind == groups.KindGroupAdmins || evt.Kind == groups.KindGroupMembers
+	if ofGroup {
+		if err := groups.LockGroups(ctx, tx, d); err != nil {
+			return err
+		}
+	}
+
 	// Same address match as khatru's lookup: author and kind, plus the d tag
 	// (as eventstore's "d:<value>" tagvalue) for addressable kinds.
 	q := `SELECT id, created_at, tags FROM event WHERE pubkey = $1 AND kind = $2`
@@ -147,6 +154,11 @@ func ReplaceEvent(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 		return ErrReplaceAbandoned
 	}
 
+	if ofGroup {
+		if _, err := groups.UpdateLists(ctx, tx, d, nil); err != nil {
+			return fmt.Errorf("write down who is in a group: %w", err)
+		}
+	}
 	if len(older) > 0 {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM event WHERE id = ANY($1)`, pq.Array(older)); err != nil {
 			return fmt.Errorf("replace delete: %w", err)
@@ -171,9 +183,12 @@ func ReplaceEvent(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return eventstore.ErrDupEvent
 	}
-	switch evt.Kind {
-	case groups.KindGroupMetadata, groups.KindGroupAdmins, groups.KindGroupMembers:
-		if err := deleteWaiting(ctx, tx, evt); err != nil {
+	if ofGroup {
+		lists, err := groups.UpdateLists(ctx, tx, d, evt)
+		if err != nil {
+			return fmt.Errorf("write down who is in a group: %w", err)
+		}
+		if err := deleteWaiting(ctx, tx, evt, lists); err != nil {
 			return fmt.Errorf("delete lists of a former owner: %w", err)
 		}
 	}

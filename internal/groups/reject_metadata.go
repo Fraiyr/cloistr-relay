@@ -54,9 +54,10 @@ func RejectExternalMetadata(relayPubkey string, store EventQuerier) func(context
 			return true, fmt.Sprintf("blocked: kind %d events require a d-tag", event.Kind)
 		}
 
-		// It may be a hand-over, or replace one, and must not undo that later.
-		if event.Kind == KindGroupMetadata && event.Tags.Find("expiration") != nil {
-			return true, "blocked: the details of a group cannot expire"
+		// It may be a hand-over, or replace one, and must not undo that later. Nor
+		// must a list bring back the one before it.
+		if event.Tags.Find("expiration") != nil {
+			return true, "blocked: the details and lists of a group cannot expire"
 		}
 
 		// The store finds an event under each of its d tags, so with a second one

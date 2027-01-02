@@ -77,8 +77,8 @@ func EnsureTombstoneTable(db *sql.DB) error {
 		return fmt.Errorf("create deleted_event table: %w", err)
 	}
 	// Deleting and replacing the lists of a group reads and writes this one too.
-	if _, err := db.Exec(groups.SignedTable); err != nil {
-		return fmt.Errorf("create group_lists_signed table: %w", err)
+	if err := groups.EnsureLists(context.Background(), db); err != nil {
+		return fmt.Errorf("write down the lists of groups: %w", err)
 	}
 	return nil
 }

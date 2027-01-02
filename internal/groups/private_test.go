@@ -4,8 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math/rand/v2"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -463,7 +467,7 @@ func TestPrivateProjectsAreForTheirMembers(t *testing.T) {
 	p.publish(anyone, p.sign(stranger, 39002, nostr.Tag{"d", id}, nostr.Tag{"p", pub(other)}))
 	may("after the new owner signed anew", theirs)
 	// The same with a list from before this was noted at all.
-	if _, err := p.db.Exec(`DELETE FROM group_lists_signed`); err != nil {
+	if _, err := p.db.Exec(`DELETE FROM group_lists`); err != nil {
 		t.Fatal(err)
 	}
 	p.publish(anyone, p.sign(stranger, 5, nostr.Tag{"a", "39002:" + pub(stranger) + ":" + id}))
@@ -747,6 +751,184 @@ func TestHandedOnTwiceNobodyComesBack(t *testing.T) {
 		reads("handed back", map[string]bool{a: false, b: true, c: false, m: false, x: false})
 		p.publish(conn, p.sign(b, 39000, d, private, nostr.Tag{"transfer-to", pub(a)}))
 		reads("and to the first owner", map[string]bool{a: true, b: false, c: false, m: false, x: false})
+	}
+}
+
+// People play with a private project in every order: lists, renames, hand-overs,
+// deletions, and a pod of an older version that stores without writing down who is in.
+// Whatever they do, nobody gets in but whom a list names that is signed in that step,
+// and the new owner; a list of the owner's counts as it is; and a pod that starts
+// anew sees the same.
+func TestNobodyComesBackWhateverTheOrder(t *testing.T) {
+	games := 15 // 120 take ten minutes
+	if n, err := strconv.Atoi(os.Getenv("PRIVATE_GAMES")); err == nil {
+		games = n
+	}
+	p := startPrivate(t)
+	c := p.connect("")
+	var keys []string
+	for range 6 {
+		keys = append(keys, nostr.GeneratePrivateKey())
+	}
+	who := func(key string) string { return strconv.Itoa(slices.Index(keys, key)) }
+	happened := map[string]int{}
+	for game := range games {
+		r := rand.New(rand.NewPCG(uint64(game), 7))
+		owner := keys[0]
+		id := fmt.Sprintf("game-%s-%08x", pub(owner)[:16], game)
+		d, private := nostr.Tag{"d", id}, nostr.Tag{"private"}
+		message := p.sign(owner, 9, nostr.Tag{"h", id})
+		p.publish(c, p.sign(owner, 39000, d, private), message)
+		readers := func(now *groups.Private) (can string) {
+			for _, key := range keys {
+				if !now.Hides(pub(key), byAnother(message)) {
+					can += who(key)
+				}
+			}
+			return can
+		}
+		old := r.IntN(16) // the step in which an older pod stores
+		admins, story := "", ""
+		var signed []*nostr.Event
+		for step := range 16 {
+			before, may := readers(p.private), ""
+			var written []byte
+			if step == old {
+				if err := p.db.QueryRow(`SELECT lists FROM group_lists WHERE id = $1`, id).Scan(&written); err != nil {
+					t.Fatal(err)
+				}
+			}
+			by, exact := owner, false
+			if r.IntN(3) == 0 {
+				by = keys[r.IntN(len(keys))]
+			}
+			did := ""
+			try := func(evt *nostr.Event, name string) bool {
+				err := c.Publish(context.Background(), *evt)
+				did = who(by) + name
+				if err != nil {
+					did += " refused"
+				}
+				return err == nil
+			}
+			switch n := r.IntN(12); {
+			case n < 5:
+				kind, name := 39001, ":admins"
+				if n < 3 {
+					kind, name = 39002, ":members"
+				}
+				tags, named := nostr.Tags{d}, ""
+				for _, key := range keys {
+					if r.IntN(3) == 0 {
+						tags = append(tags, nostr.Tag{"p", pub(key), "add-user"})
+						named += who(key)
+					}
+				}
+				evt := p.sign(by, kind, tags...)
+				if try(evt, name+"["+named+"]") {
+					signed, may = append(signed, evt), named
+					if kind == 39001 {
+						admins = named
+					} else {
+						exact = by == owner
+					}
+				}
+			case n < 7:
+				to := keys[r.IntN(len(keys))]
+				if try(p.sign(by, 39000, d, private, nostr.Tag{"transfer-to", pub(to)}), "=>"+who(to)) && to != by {
+					owner, may, admins = to, who(to), ""
+				}
+			case n < 9:
+				mark := [][]string{{"private"}, {"name", "new"}}[r.IntN(2)]
+				try(p.sign(by, 39000, d, mark), ":renames")
+			case n < 10:
+				try(p.sign(by, 5, nostr.Tag{"a", "39000:" + pub(by) + ":" + id}), ":deletes details")
+			default:
+				if len(signed) == 0 {
+					continue
+				}
+				list := signed[r.IntN(len(signed))]
+				by = keys[slices.IndexFunc(keys, func(key string) bool { return pub(key) == list.PubKey })]
+				tag := nostr.Tag{"e", list.ID}
+				if r.IntN(2) == 0 {
+					tag = nostr.Tag{"a", fmt.Sprintf("%d:%s:%s", list.Kind, list.PubKey, id)}
+				}
+				try(p.sign(by, 5, tag), fmt.Sprintf(":deletes %d", list.Kind))
+				if by == owner && list.Kind == 39001 {
+					admins = ""
+				}
+			}
+			if step == old {
+				did += " (older pod)"
+				if _, err := p.db.Exec(`UPDATE group_lists SET lists = $2 WHERE id = $1`, id, written); err != nil {
+					t.Fatal(err)
+				}
+				if err := p.private.Load(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			story += ", " + did
+			happened[regexp.MustCompile(`^\d(=>)?\d?|\[\d*\]`).ReplaceAllString(did, "$1")]++
+			after := readers(p.private)
+			for _, reader := range after {
+				if !strings.ContainsRune(before+may, reader) {
+					t.Errorf("game %d%s: %c reads who did not: %q, then %q", game, story, reader, before, after)
+				}
+			}
+			for _, key := range keys {
+				if want := key == owner || strings.Contains(may+admins, who(key)); exact && step != old && want != strings.Contains(after, who(key)) {
+					t.Errorf("game %d%s: %q read, want the owner, %q and the admins %q", game, story, after, may, admins)
+					break
+				}
+			}
+			if !p.private.Hides("", message) {
+				t.Errorf("game %d%s: open to all", game, story)
+			}
+			if step%4 != 3 {
+				continue
+			}
+			again, err := groups.LoadPrivate(context.Background(), p.db, func() {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if anew := readers(again); anew != after {
+				t.Errorf("game %d%s: %q read, after a restart %q", game, story, after, anew)
+			}
+		}
+	}
+	t.Logf("%d games: %v", games, happened)
+}
+
+// A list that took somebody out is gone, by any way there is: they stay out. And
+// details that are deleted do not make an older word count again.
+func TestWhoWasTakenOutStaysOut(t *testing.T) {
+	owner, admin, m, x := nostr.GeneratePrivateKey(), nostr.GeneratePrivateKey(), nostr.GeneratePrivateKey(), nostr.GeneratePrivateKey()
+	person := func(key string) nostr.Tag { return nostr.Tag{"p", pub(key), "add-user"} }
+	p := startPrivate(t)
+	c := p.connect("")
+	for n, what := range []string{"the admin deletes their list", "the admin may not write it any more", "nobody is an admin any more"} {
+		id := fmt.Sprintf("out-%s-%08x", pub(owner)[:16], n)
+		d := nostr.Tag{"d", id}
+		message := p.sign(owner, 9, nostr.Tag{"h", id})
+		admins := p.sign(owner, 39001, d, person(admin))
+		p.publish(c, p.sign(owner, 39000, d, nostr.Tag{"private"}), message, admins, p.sign(owner, 39002, d, person(m), person(x)))
+		list := p.sign(admin, 39002, d, person(m))
+		p.publish(c, list)
+		p.publish(c, []*nostr.Event{p.sign(admin, 5, nostr.Tag{"e", list.ID}), p.sign(owner, 39001, d), p.sign(owner, 5, nostr.Tag{"e", admins.ID})}[n])
+		if !p.private.Hides(pub(x), message) || p.private.Hides(pub(m), message) {
+			t.Errorf("%s: who was taken out reads=%v, the other member reads=%v", what, !p.private.Hides(pub(x), message), !p.private.Hides(pub(m), message))
+		}
+		if err := c.Publish(context.Background(), *p.sign(owner, 39002, d, nostr.Tag{"expiration", fmt.Sprint(nostr.Now() + 9999)})); err == nil {
+			t.Error("a list that expires was taken")
+		}
+	}
+	id := "word-" + pub(owner)[:16] + "-01234567"
+	d := nostr.Tag{"d", id}
+	message := p.sign(owner, 9, nostr.Tag{"h", id})
+	p.publish(c, message, p.sign(owner, 39000, d, nostr.Tag{"public"}, nostr.Tag{"transfer-to", pub(m)}), p.sign(m, 39000, d, nostr.Tag{"private"}))
+	p.publish(c, p.sign(m, 5, nostr.Tag{"a", "39000:" + pub(m) + ":" + id}))
+	if !p.private.Hides("", message) {
+		t.Error("the former owner's word opens what the new one made private")
 	}
 }
 
