@@ -101,7 +101,8 @@ func writeAuthError(w http.ResponseWriter, err error) {
 func RegisterBanHandlers(relay *khatru.Relay, store *Store) {
 	// Reject events from banned pubkeys
 	relay.RejectEvent = append(relay.RejectEvent, func(ctx context.Context, event *nostr.Event) (bool, string) {
-		if store.IsPubkeyBanned(event.PubKey) {
+		// Who signed in as well: they may send a sealed message for a one-time key.
+		if authed := khatru.GetAuthed(ctx); store.IsPubkeyBanned(event.PubKey) || authed != "" && store.IsPubkeyBanned(authed) {
 			return true, "blocked: pubkey banned"
 		}
 		return false, ""

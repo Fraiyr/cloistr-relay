@@ -173,7 +173,7 @@ func evaluateWrite(
 	}
 
 	// Verify the event is from the authenticated user
-	if event.PubKey != authed {
+	if event.PubKey != authed && !SealedForAnother(authed, event) {
 		return true, "restricted: you can only publish events as your authenticated identity"
 	}
 
@@ -187,6 +187,15 @@ func evaluateWrite(
 	}
 
 	return false, ""
+}
+
+// SealedForAnother says whether event is a sealed message (NIP-59, kind 1059) that
+// authed sends for a one-time key, which is how NIP-17 means it. Whoever signed in
+// answers for it: the whitelist, a ban and the limits go by authed. Who that was is
+// known in this moment only and must be written nowhere, neither in a line nor in a
+// figure nor in the database: it would tell who writes to whom.
+func SealedForAnother(authed string, event *nostr.Event) bool {
+	return event.Kind == 1059 && authed != "" && event.PubKey != authed
 }
 
 // GetAuthenticatedPubkey is a helper to get the authenticated pubkey from context

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -284,6 +285,18 @@ func TestLogsHoldNothingAboutPeople(t *testing.T) {
 	_ = prying.conn.Close()
 	named = append(named, older, old)
 
+	// A sealed message of a one-time key, sent by somebody signed in as themselves.
+	sender, seal := nostr.GeneratePrivateKey(), nostr.GeneratePrivateKey()
+	s := dial("198.51.100.96")
+	sealed := signed(t, seal, 1059, "sealed", nostr.Tag{"p", pub(reader)})
+	if !s.publish(sender, sealed) {
+		t.Error("a sealed message for a one-time key was refused")
+	}
+	for _, kind := range []int{1, 4, 13, 1060} {
+		if s.publish(sender, signed(t, nostr.GeneratePrivateKey(), kind, "x")) {
+			t.Errorf("kind %d of another key was taken", kind)
+		}
+	}
 	r := dial("198.51.100.99")
 	read := func(filter map[string]any) (ids []string, closed string) {
 		r.send("REQ", "r", filter)
@@ -319,7 +332,7 @@ func TestLogsHoldNothingAboutPeople(t *testing.T) {
 		challenge = r.answer("AUTH")[1].(string)
 	}
 	r.signIn(reader, challenge)
-	if ids, closed := read(own); len(ids) != 1 || ids[0] != toReader.ID {
+	if ids, closed := read(own); len(ids) != 2 || !slices.Contains(ids, toReader.ID) || !slices.Contains(ids, sealed.ID) {
 		t.Errorf("signed in: %v %s", ids, closed)
 	}
 
@@ -366,7 +379,7 @@ func TestLogsHoldNothingAboutPeople(t *testing.T) {
 		"reason": "tellingreason", "browser": "Tellingbrowser", "cache password": "cachesecret", "database password": "dbsecret", "token": token[:20],
 		"writer's address": "203.0.113.77", "sender's address": "198.51.100.66", "reader's address": "198.51.100.99", "refused address": "192.0.2.55",
 		"addresses, shortened": "203.0.113.", "sender's, shortened": "198.51.100.",
-		"reader": pub(reader)[:8], "one-time key": pub(once)[:8], "private message": toReader.ID[:8], "thread message": thread.ID[:8], "signer message": named[4].ID[:8],
+		"reader": pub(reader)[:8], "one-time key": pub(once)[:8], "sender of a sealed message": pub(sender)[:8], "its one-time key": pub(seal)[:8], "sealed message": sealed.ID[:8], "private message": toReader.ID[:8], "thread message": thread.ID[:8], "signer message": named[4].ID[:8],
 		"writer": pub(writer)[:9], "administrator": pub(adminKey)[:9], "banned": pub(banned)[:9], "refused event": foreign.ID[:9],
 	}
 	for _, evt := range named {

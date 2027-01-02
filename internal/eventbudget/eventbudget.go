@@ -45,9 +45,15 @@ var exceededTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help: "EVENTs whose processing budget ran out, by the stage that was still running",
 }, []string{"stage"})
 
+var senderGoneTotal = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "nostr_relay_event_sender_gone_total",
+	Help: "EVENTs not saved because the sender closed the connection before they were",
+})
+
 const (
 	rejectMsg = "error: relay is overloaded and could not finish checking this event in time; try again"
 	storeMsg  = "error: storage is slow and this event was not confirmed saved; try again"
+	goneMsg   = "error: the connection was closed before this event was saved"
 )
 
 // Budget tracks the deadline of each EVENT in flight.
@@ -217,6 +223,20 @@ func run[T any](ctx context.Context, deadline time.Time, fn func(context.Context
 	}
 }
 
+// senderGone says whether the sender has closed the connection of ctx. Then nothing
+// was slow, and nobody hears the answer: an app that sends and closes at once loses
+// the event without knowing.
+func senderGone(ctx context.Context, evt *nostr.Event) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	senderGoneTotal.Inc()
+	if !logging.IsPrivate(evt) {
+		log.Printf("sender hung up before %s (kind %d) was saved", logging.EventID(evt), evt.Kind)
+	}
+	return true
+}
+
 func exceeded(stage string, evt *nostr.Event) {
 	exceededTotal.WithLabelValues(stage).Inc()
 	log.Printf("event budget exceeded during %s for %s (kind %d)", stage, logging.EventID(evt), evt.Kind)
@@ -234,6 +254,9 @@ func (b *Budget) wrapReject(h func(context.Context, *nostr.Event) (bool, string)
 			return rejectResult{reject, msg}
 		})
 		if !ok {
+			if senderGone(ctx, evt) {
+				return true, goneMsg
+			}
 			exceeded("reject", evt)
 			return true, rejectMsg
 		}

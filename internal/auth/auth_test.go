@@ -167,6 +167,33 @@ func TestEvaluateWrite(t *testing.T) {
 			wantMsg:    "restricted: you can only publish events as your authenticated identity",
 		},
 		{
+			name:      "a sealed message of a one-time key",
+			whitelist: whitelistOf(alice),
+			authed:    alice,
+			event:     &nostr.Event{Kind: 1059, PubKey: bob},
+		},
+		{
+			name:       "a sealed message, by somebody not on the whitelist",
+			whitelist:  whitelistOf(bob),
+			authed:     alice,
+			event:      &nostr.Event{Kind: 1059, PubKey: bob},
+			wantReject: true,
+			wantMsg:    "restricted: your pubkey is not on the whitelist",
+		},
+		{
+			name:       "a sealed message, not signed in",
+			event:      &nostr.Event{Kind: 1059, PubKey: bob},
+			wantReject: true,
+			wantMsg:    "auth-required: authentication required to publish events",
+		},
+		{
+			name:       "an old private message of another key",
+			authed:     alice,
+			event:      &nostr.Event{Kind: 4, PubKey: bob},
+			wantReject: true,
+			wantMsg:    "restricted: you can only publish events as your authenticated identity",
+		},
+		{
 			name:      "kind 22242 AUTH events bypass the gate entirely",
 			whitelist: whitelistOf(alice),
 			authed:    "",

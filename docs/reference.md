@@ -170,6 +170,12 @@ Read in the apps' public code on 2027-01-01, not tried with each app:
 | Jumble | recognises the answer; the rest was not followed up |
 | Primal (web) | does not read from relays itself but from Primal's server; no sign-in found, so messages held here will probably not show |
 
+**Sending:** somebody signed in may send a sealed message (1059) that a one-time key
+signed, as NIP-17 and NIP-59 mean it, and no other event of another key. It counts
+against whoever signed in (ban, whitelist, limits) and against their address. In that
+moment the relay can see who sends to whom. It does not keep it: no line, no figure and
+no column holds who signed in to send a sealed message.
+
 ### Logs
 
 No line, at any level, holds passwords, tokens, names, texts, search words or

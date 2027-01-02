@@ -10,6 +10,7 @@ import (
 	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/auth"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/logging"
 )
 
@@ -123,6 +124,10 @@ type Handler struct {
 // collabBucketPrefix keys a pubkey's collab bucket apart from its general
 // bucket in rateBuckets, so the stale-bucket sweep covers both.
 const collabBucketPrefix = "collab:"
+
+// sealedBucketPrefix keys the bucket for sealed messages that a pubkey sends for
+// one-time keys.
+const sealedBucketPrefix = "sealed:"
 
 // rateBucket is a token-bucket rate limiter for one pubkey. Tokens refill at
 // `limit` per second up to a burst of 2× limit (two seconds' worth). A
@@ -242,7 +247,16 @@ func (h *Handler) RejectEventByTrust() func(context.Context, *nostr.Event) (bool
 			return false, ""
 		}
 
-		level := h.getTrustLevel(event.PubKey)
+		// A sealed message counts against whoever signed in to send it, as strictly as
+		// if its one-time key had: how well known they are must not show.
+		author, bucketOf := event.PubKey, event.PubKey
+		sealed := auth.SealedForAnother(khatru.GetAuthed(ctx), event)
+		level := TrustLevelUnknown
+		if sealed {
+			bucketOf = sealedBucketPrefix + khatru.GetAuthed(ctx)
+		} else {
+			level = h.getTrustLevel(author)
+		}
 		policy := h.policies[level]
 
 		// Per-pubkey rate limiting based on trust level. Applies to ALL writers
@@ -269,7 +283,7 @@ func (h *Handler) RejectEventByTrust() func(context.Context, *nostr.Event) (bool
 				}
 			}
 		} else if policy.EventsPerSecond > 0 {
-			bucket := h.getOrCreateBucket(event.PubKey, policy.EventsPerSecond)
+			bucket := h.getOrCreateBucket(bucketOf, policy.EventsPerSecond)
 			if !bucket.allow() {
 				return true, fmt.Sprintf("rate-limited: trust level %s allows %d events/sec",
 					level, policy.EventsPerSecond)
@@ -283,7 +297,7 @@ func (h *Handler) RejectEventByTrust() func(context.Context, *nostr.Event) (bool
 		// authenticated anyway.
 		//
 		// This bypass is for PoW only. Rate limiting (above) still applies.
-		if authorIsAuthenticated(khatru.GetAuthed(ctx), event.PubKey) {
+		if sealed || authorIsAuthenticated(khatru.GetAuthed(ctx), author) {
 			return false, ""
 		}
 
