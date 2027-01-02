@@ -41,9 +41,13 @@ type Private struct {
 	events   map[string][]string        // of each event in one, the projects, also once deleted
 	noted    map[string]time.Time       // when an event was added that a running refresh may miss
 	opened   []string                   // projects made public, whose events are still written down
+	unsaved  map[belonging]bool         // noted, but not written down yet
 
 	wake chan struct{} // for Run: there is something to collect
 }
+
+// belonging says that an event belongs to a project.
+type belonging struct{ event, project string }
 
 const (
 	privateRefresh = time.Minute
@@ -79,11 +83,16 @@ func EnsurePrivateTables(db *sql.DB) error {
 // known to belong to them. The relay must not serve without it. onChange is called
 // when somebody may have lost access. Run has to run while the relay serves.
 func LoadPrivate(ctx context.Context, db *sql.DB, onChange func()) (*Private, error) {
-	p := &Private{db: db, onChange: onChange, noted: map[string]time.Time{}, wake: make(chan struct{}, 1)}
+	p := &Private{db: db, onChange: onChange, noted: map[string]time.Time{}, unsaved: map[belonging]bool{}, wake: make(chan struct{}, 1)}
 	if err := p.load(ctx); err != nil {
 		return nil, err
 	}
 	if err := p.refresh(ctx); err != nil {
+		return nil, err
+	}
+	// An event that points at one may have been stored just before the relay stopped,
+	// and not written down. So look at all of them again, once.
+	if err := p.exec(ctx, `UPDATE private_event SET followed = false WHERE followed`); err != nil {
 		return nil, err
 	}
 	// Most often there is nothing new to find. If it is much, Run goes on with it.
@@ -245,14 +254,24 @@ func (p *Private) remember(evt *nostr.Event, ids []string) {
 		}
 		p.events[evt.ID] = append(p.events[evt.ID], id)
 		p.noted[evt.ID] = time.Now()
+		one := belonging{evt.ID, id}
+		p.unsaved[one] = true
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), privateTimeout)
-			defer cancel()
-			if _, err := p.db.ExecContext(ctx, `INSERT INTO private_event VALUES ($1, $2) ON CONFLICT DO NOTHING`, evt.ID, id); err != nil {
-				log.Printf("private projects: an event was not noted: %v", err) // collect does it
+			if err := p.save(context.Background(), one); err != nil {
+				log.Printf("private projects: an event was not noted, tried again within a minute: %v", err)
 			}
 		}()
 	}
+}
+
+func (p *Private) save(ctx context.Context, one belonging) error {
+	if err := p.exec(ctx, `INSERT INTO private_event VALUES ($1, $2) ON CONFLICT DO NOTHING`, one.event, one.project); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.unsaved, one)
+	return nil
 }
 
 // closeUnread shuts projects that are or become private: who may read them now is
@@ -521,8 +540,12 @@ func (p *Private) refresh(ctx context.Context) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	waiting := map[string]bool{}
+	for one := range p.unsaved {
+		waiting[one.event] = true
+	}
 	for id, at := range p.noted {
-		if at.Before(began.Add(-privateTimeout)) { // written down long since
+		if at.Before(began.Add(-privateTimeout)) && !waiting[id] { // written down long since
 			delete(p.noted, id)
 			continue
 		}
@@ -546,10 +569,17 @@ func (p *Private) collect(ctx context.Context) (more bool) {
 	opened := p.opened
 	p.opened = nil
 	ids := slices.Collect(maps.Keys(p.projects))
+	unsaved := slices.Collect(maps.Keys(p.unsaved))
 	p.mu.Unlock()
 	failed := func(err error) {
 		if ctx.Err() == nil {
 			log.Printf("private projects: events not collected, tried again within a minute: %v", err)
+		}
+	}
+	for _, one := range unsaved {
+		if err := p.save(ctx, one); err != nil {
+			failed(err)
+			break // the others would fare no better
 		}
 	}
 	for _, id := range opened {

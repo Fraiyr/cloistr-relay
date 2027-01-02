@@ -511,6 +511,61 @@ func TestPrivateProjectsLeaveStoringAlone(t *testing.T) {
 	}
 }
 
+// An event that only points at a private one stays hidden when writing that down
+// fails, and when the relay stopped before it did.
+func TestWhatWasNotWrittenDownStaysHidden(t *testing.T) {
+	p := startPrivate(t)
+	ctx := context.Background()
+	owner := nostr.GeneratePrivateKey()
+	id := "lost-" + pub(owner)[:16] + "-01234567"
+	conn := p.connect("")
+	message := p.sign(owner, 9, nostr.Tag{"h", id})
+	p.publish(conn, p.sign(owner, 39000, nostr.Tag{"d", id}, nostr.Tag{"private"}), message)
+	written := func(evt *nostr.Event) (n int) {
+		if err := p.db.QueryRow(`SELECT count(*) FROM private_event WHERE id = $1`, evt.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	p.until("the message is written down", func() bool { return written(message) == 1 })
+	p.private.Collect(ctx) // the message counts as followed now
+
+	if _, err := p.db.Exec(`ALTER TABLE private_event RENAME TO private_event_away`); err != nil {
+		t.Fatal(err)
+	}
+	reaction := p.sign(owner, 7, nostr.Tag{"e", message.ID})
+	p.publish(conn, reaction)
+	time.Sleep(500 * time.Millisecond) // for the insert to fail
+	if _, err := p.db.Exec(`ALTER TABLE private_event_away RENAME TO private_event`); err != nil {
+		t.Fatal(err)
+	}
+	if written(reaction) != 0 {
+		t.Fatal("the insert did not fail, so this test shows nothing")
+	}
+	onReaction := &nostr.Event{Kind: 7, PubKey: "b", Tags: nostr.Tags{{"e", reaction.ID}}}
+	if err := p.private.RefreshMuchLater(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !p.private.Hides("", onReaction) {
+		t.Error("the insert failed, and later what points at the reaction is open")
+	}
+	p.private.Collect(ctx)
+	if written(reaction) != 1 {
+		t.Error("the insert was not tried again")
+	}
+
+	if _, err := p.db.Exec(`DELETE FROM private_event WHERE id = $1`, reaction.ID); err != nil {
+		t.Fatal(err)
+	}
+	again, err := groups.LoadPrivate(ctx, p.db, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !again.Hides("", onReaction) {
+		t.Error("not written down before the relay stopped, and open after the start")
+	}
+}
+
 // Anybody can build a chain of events that each point at the one before. Following
 // it must come to its end, and neither a list nor another project waits for that.
 func TestALongChainHoldsNobodyUp(t *testing.T) {
