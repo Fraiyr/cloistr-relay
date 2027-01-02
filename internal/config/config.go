@@ -44,6 +44,10 @@ type Config struct {
 	// list (admin page, NIP-86 allowpubkey). An empty list lets nobody.
 	AllowedListOnly bool
 
+	// AdminConsoleOrigins are the pages that may call the admin interface from a
+	// browser, such as https://admin.example.org. None by default.
+	AdminConsoleOrigins []string
+
 	AuthExemptKinds []int // Kinds exempt from auth requirement (e.g., 24133 for NIP-46)
 
 	// NIP-22 Timestamp limits (in seconds)
@@ -312,6 +316,9 @@ func Load() (*Config, error) {
 		cfg.WriteWhitelistPubkeys = parseCommaSeparated(writeWhitelist)
 	}
 
+	if origins := os.Getenv("ADMIN_CONSOLE_ORIGINS"); origins != "" {
+		cfg.AdminConsoleOrigins = parseCommaSeparated(origins)
+	}
 	if only := os.Getenv("ALLOWED_LIST_ONLY"); only == "true" || only == "1" {
 		cfg.AllowedListOnly = true
 	}

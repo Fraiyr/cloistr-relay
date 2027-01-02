@@ -115,8 +115,8 @@ func TestSupportedMethods_IncludesRateLimitExemptions(t *testing.T) {
 			t.Errorf("SupportedMethods missing %q", m)
 		}
 	}
-	if len(SupportedMethods) != 23 {
-		t.Errorf("expected 23 supported methods (20 original + 3 new), got %d", len(SupportedMethods))
+	if len(SupportedMethods) != 25 {
+		t.Errorf("expected 25 supported methods, got %d", len(SupportedMethods))
 	}
 }
 

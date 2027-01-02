@@ -122,7 +122,7 @@ func (s *Store) QueryBrowserEvents(filters BrowserFilter, limit, offset int) (*B
 	}
 	defer func() { _ = rows.Close() }()
 
-	var events []BrowserEvent
+	events := []BrowserEvent{}
 	for rows.Next() {
 		var e BrowserEvent
 		var createdAt int64
@@ -285,7 +285,7 @@ func (s *Store) QueryWoTGraph(ownerPubkey string) (*WoTGraph, error) {
 	}
 	defer func() { _ = rows.Close() }()
 
-	var links []WoTLink
+	links := []WoTLink{}
 	for rows.Next() {
 		var follower, followee string
 		if err := rows.Scan(&follower, &followee); err != nil {

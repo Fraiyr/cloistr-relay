@@ -85,12 +85,29 @@ clients reach directly believes whatever they send.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `ADMIN_PUBKEYS` | - | NIP-86: Comma-separated pubkeys for management API |
+| `ADMIN_CONSOLE_ORIGINS` | - | Pages that may call `/management` and `/api/admin/` from a browser, comma-separated whole origins such as `https://admin.example.org`. Never `*`. It gives no right: every request still has to be signed by an admin |
 | `PPROF_ENABLED` | false | Enable pprof endpoints at /debug/pprof/ |
 | `LOG_LEVEL` | info | debug, info, warn, error |
 | `LOG_FORMAT` | json | json, text |
 
 Bans and allowlists changed through the management API take up to 30 seconds
 to reach the other relay pods; see [Ban propagation across pods](#ban-propagation-across-pods).
+
+What can be set on the admin page or through NIP-86, and what it does
+(`TestWhatTheAdminPageSaysIsTrue` has a check for each):
+
+| Set | What the relay does |
+|---|---|
+| Ban a pubkey | takes no event signed by it |
+| Ban an event | does not take it |
+| Allowed kinds | with any in the list, takes no others |
+| Allowed pubkeys | with `ALLOWED_LIST_ONLY` takes events only from them; without it, nothing |
+| Block an address | refuses its connections and ends the open ones (30 s on other pods). An IPv6 address stands for its /64; ranges up to a /16, or a /32 in IPv6. Private addresses and those in `MAX_CONNECTIONS_EXEMPT` cannot be blocked: one stands for the proxy or for many people. The address is the one the limits go by. It is for the websocket, not for web pages |
+| Name, description, icon | shown in the relay's information (NIP-11) in place of the configured ones; empty: the configured ones |
+| Rate-limit exemption | no limit of events for that pubkey |
+| Moderation | nothing: no report (1984) is put into the queue yet, so it stays empty |
+
+A NIP-98 signature is for the whole URL with its query, letter by letter.
 
 
 ### Lightning Payments

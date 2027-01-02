@@ -112,6 +112,8 @@ var SupportedMethods = []string{
 	"unbanpubkey",
 	"listbannedpubkeys",
 	"allowpubkey",
+	"disallowpubkey",
+	"unallowpubkey",
 	"listallowedpubkeys",
 	"listeventsneedingmoderation",
 	"allowevent",

@@ -75,5 +75,7 @@ func registerWriteGates(
 
 	if mgmtStore != nil {
 		management.RegisterBanHandlers(r, mgmtStore, cfg.AuthExemptKinds)
+		management.RegisterIPBlocks(r, mgmtStore)
+		management.RegisterSettings(r, mgmtStore)
 	}
 }

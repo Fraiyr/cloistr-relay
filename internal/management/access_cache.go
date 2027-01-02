@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"net/netip"
 	"time"
 )
 
@@ -41,6 +42,9 @@ type accessSets struct {
 	exemptPubkeys  map[string]struct{}
 	allowedPubkeys map[string]struct{}
 	allowedKinds   map[int]struct{} // empty = no kind restriction
+	blockedIPs     []netip.Prefix
+	settings       map[string]string // name, description, icon
+	passedOver     int               // blocked addresses that are none
 }
 
 var emptyAccess = &accessSets{}
@@ -81,8 +85,56 @@ func (s *Store) RefreshAccess(ctx context.Context) error {
 		return fmt.Errorf("load allowed kinds: %w", err)
 	}
 
+	blocked, err := loadStringSet(ctx, s.db, `SELECT ip FROM management_blocked_ips`)
+	if err != nil {
+		return fmt.Errorf("load blocked addresses: %w", err)
+	}
+	passedOver := 0
+	for text := range blocked {
+		// Until 2027 anything could be saved here, and nothing was blocked.
+		if prefix, err := s.blockable(text); err == nil {
+			next.blockedIPs = append(next.blockedIPs, prefix)
+		} else {
+			passedOver++
+		}
+	}
+	if before := s.accessSnap.Load(); passedOver > 0 && (before == nil || before.passedOver != passedOver) {
+		log.Printf("management: %d entries in the list of blocked addresses are no addresses, or in-house ones, and block nothing", passedOver)
+	}
+	next.passedOver = passedOver
+	if next.settings, err = loadSettings(ctx, s.db); err != nil {
+		return fmt.Errorf("load relay settings: %w", err)
+	}
+
 	s.accessSnap.Store(next)
+	for _, tell := range s.refreshed {
+		tell()
+	}
 	return nil
+}
+
+// onRefresh calls tell after each load of the lists. Call it before the relay serves.
+func (s *Store) onRefresh(tell func()) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	s.refreshed = append(s.refreshed, tell)
+}
+
+func loadSettings(ctx context.Context, db *sql.DB) (map[string]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT key, COALESCE(value, '') FROM management_relay_settings`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	settings := map[string]string{}
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		settings[key] = value
+	}
+	return settings, rows.Err()
 }
 
 // StartAccessRefresh reloads the lists every interval until the returned stop

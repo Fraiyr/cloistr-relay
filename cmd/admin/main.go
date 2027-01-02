@@ -57,6 +57,9 @@ func main() {
 	// Initialize management store
 	store := management.NewStore(db)
 	store.AllowedOnly = envBool("ALLOWED_LIST_ONLY") // as the relay has it; the page says so
+	if err := store.SetNeverBlocked(parseCommaSeparated(os.Getenv("MAX_CONNECTIONS_EXEMPT"))); err != nil {
+		log.Fatalf("MAX_CONNECTIONS_EXEMPT: %v", err)
+	}
 	if err := store.Init(); err != nil {
 		log.Fatalf("Failed to initialize management store: %v", err)
 	}

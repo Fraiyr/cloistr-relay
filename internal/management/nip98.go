@@ -207,9 +207,9 @@ func AuthOriginsForRelay(relayURL string) []string {
 	return origins
 }
 
-// originMatches reports whether u is this request's path on a configured origin.
+// originMatches reports whether u is this request's URL on a configured origin: its
+// path and, as NIP-98 asks, its query, letter by letter.
 func originMatches(u string, r *http.Request) bool {
 	origins := authOrigins.Load()
-	return origins != nil && slices.Contains(*origins, strings.TrimSuffix(u, r.URL.Path)) &&
-		strings.HasSuffix(u, r.URL.Path)
+	return origins != nil && slices.ContainsFunc(*origins, func(origin string) bool { return u == origin+r.URL.RequestURI() })
 }

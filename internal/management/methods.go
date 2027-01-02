@@ -28,6 +28,8 @@ func (h *MethodHandler) Dispatch(method string, params []json.RawMessage) (inter
 		return h.ListBannedPubkeys(params)
 	case "allowpubkey":
 		return h.AllowPubkey(params)
+	case "disallowpubkey", "unallowpubkey": // NIP-86 calls it unallowpubkey
+		return h.DisallowPubkey(params)
 	case "listallowedpubkeys":
 		return h.ListAllowedPubkeys(params)
 	case "listeventsneedingmoderation":
@@ -134,6 +136,24 @@ func (h *MethodHandler) AllowPubkey(params []json.RawMessage) (interface{}, erro
 
 	if err := h.store.AllowPubkey(pubkey); err != nil {
 		return nil, fmt.Errorf("failed to allow pubkey: %w", err)
+	}
+
+	return true, nil
+}
+
+// DisallowPubkey takes a pubkey off the allowed list
+func (h *MethodHandler) DisallowPubkey(params []json.RawMessage) (interface{}, error) {
+	if len(params) < 1 {
+		return nil, fmt.Errorf("missing pubkey parameter")
+	}
+
+	var pubkey string
+	if err := json.Unmarshal(params[0], &pubkey); err != nil {
+		return nil, fmt.Errorf("invalid pubkey parameter: %w", err)
+	}
+
+	if err := h.store.RemoveAllowedPubkey(pubkey); err != nil {
+		return nil, fmt.Errorf("failed to take the pubkey off the list: %w", err)
 	}
 
 	return true, nil

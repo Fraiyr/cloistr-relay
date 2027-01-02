@@ -75,7 +75,7 @@ func (h *Handler) handleBlockIP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.store.BlockIP(ip, reason); err != nil {
-		h.renderError(w, r, fmt.Sprintf("Failed to block IP: %v", err), http.StatusInternalServerError)
+		h.renderError(w, r, fmt.Sprintf("Not blocked: %v", err), http.StatusBadRequest)
 		return
 	}
 

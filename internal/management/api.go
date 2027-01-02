@@ -205,7 +205,7 @@ type HavenImporterResult struct {
 	EventsSkipped  int64   `json:"events_skipped"`
 	FetchErrors    int64   `json:"fetch_errors"`
 	RelaysPolled   int     `json:"relays_polled"`
-	LastImport     *string `json:"last_import,omitempty"`   // RFC3339 or absent if never
+	LastImport     *string `json:"last_import,omitempty"`    // RFC3339 or absent if never
 	LastPollTime   *string `json:"last_poll_time,omitempty"` // RFC3339 or absent if never
 }
 

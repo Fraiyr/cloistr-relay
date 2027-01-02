@@ -359,6 +359,9 @@ func main() {
 	if len(cfg.AdminPubkeys) > 0 {
 		mgmtStore = management.NewStore(rawDB)
 		mgmtStore.AllowedOnly = cfg.AllowedListOnly
+		if err := mgmtStore.SetNeverBlocked(cfg.MaxConnectionsExempt); err != nil {
+			log.Fatalf("MAX_CONNECTIONS_EXEMPT: %v", err)
+		}
 		if err := mgmtStore.Init(); err != nil {
 			log.Fatalf("Failed to initialize management store: %v", err)
 		}
@@ -889,10 +892,14 @@ func main() {
 	management.SetAuthOrigins(adminOrigins)
 	log.Printf("Admin auth accepted for %v", adminOrigins)
 
+	if err := management.CheckOrigins(cfg.AdminConsoleOrigins); err != nil {
+		log.Fatalf("ADMIN_CONSOLE_ORIGINS: %v", err)
+	}
+
 	// NIP-86 management API endpoint
 	if mgmtStore != nil {
 		mgmtHandler := management.NewHandler(mgmtStore, cfg.AdminPubkeys)
-		mux.Handle("/management", mgmtHandler)
+		mux.Handle("/management", management.ForConsole(cfg.AdminConsoleOrigins, mgmtHandler))
 		log.Println("NIP-86 management API enabled at /management")
 	}
 
@@ -900,7 +907,9 @@ func main() {
 	if mgmtStore != nil && len(cfg.AdminPubkeys) > 0 {
 		apiHandler := management.NewAPIHandler(mgmtStore, cfg.AdminPubkeys)
 		apiHandler.SetHavenSystem(havenSystem, havenCfg)
-		apiHandler.RegisterRoutes(mux)
+		api := http.NewServeMux()
+		apiHandler.RegisterRoutes(api)
+		mux.Handle("/api/admin/", management.ForConsole(cfg.AdminConsoleOrigins, api))
 	}
 
 	// Profiling endpoints (for performance debugging)

@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // Store handles database operations for relay management
@@ -23,6 +26,9 @@ type Store struct {
 	// RegisterBanHandlers. Without it the list is kept and restricts nobody. Set it
 	// before the relay serves.
 	AllowedOnly bool
+
+	neverBlocked []netip.Prefix
+	refreshed    []func() // after each load of the lists
 }
 
 // NewStore creates a new management store with the given database connection
@@ -160,7 +166,7 @@ func (s *Store) ListBannedPubkeys(limit, offset int) ([]BannedPubkey, error) {
 	}
 	defer func() { _ = rows.Close() }()
 
-	var result []BannedPubkey
+	result := []BannedPubkey{} // [] in JSON, not null
 	for rows.Next() {
 		var bp BannedPubkey
 		if err := rows.Scan(&bp.Pubkey, &bp.Reason, &bp.CreatedAt); err != nil {
@@ -211,7 +217,7 @@ func (s *Store) ListAllowedPubkeys(limit, offset int) ([]AllowedPubkey, error) {
 	}
 	defer func() { _ = rows.Close() }()
 
-	var result []AllowedPubkey
+	result := []AllowedPubkey{} // [] in JSON, not null
 	for rows.Next() {
 		var ap AllowedPubkey
 		if err := rows.Scan(&ap.Pubkey, &ap.CreatedAt); err != nil {
@@ -263,7 +269,7 @@ func (s *Store) ListBannedEvents(limit, offset int) ([]BannedEvent, error) {
 	}
 	defer func() { _ = rows.Close() }()
 
-	var result []BannedEvent
+	result := []BannedEvent{} // [] in JSON, not null
 	for rows.Next() {
 		var be BannedEvent
 		if err := rows.Scan(&be.EventID, &be.Reason, &be.CreatedAt); err != nil {
@@ -304,7 +310,7 @@ func (s *Store) ListModerationQueue(limit, offset int) ([]ModerationItem, error)
 	}
 	defer func() { _ = rows.Close() }()
 
-	var result []ModerationItem
+	result := []ModerationItem{} // [] in JSON, not null
 	for rows.Next() {
 		var item ModerationItem
 		if err := rows.Scan(&item.ID, &item.EventID, &item.EventJSON, &item.ReportedAt, &item.Status); err != nil {
@@ -365,7 +371,7 @@ func (s *Store) ListAllowedKinds() ([]int, error) {
 	}
 	defer func() { _ = rows.Close() }()
 
-	var result []int
+	result := []int{} // [] in JSON, not null
 	for rows.Next() {
 		var kind int
 		if err := rows.Scan(&kind); err != nil {
@@ -376,31 +382,30 @@ func (s *Store) ListAllowedKinds() ([]int, error) {
 	return result, rows.Err()
 }
 
-// BlockIP adds an IP to the blocked list
+// BlockIP adds an address or a range to the blocked list. See blockable.
 func (s *Store) BlockIP(ip, reason string) error {
-	_, err := s.db.Exec(
+	prefix, err := s.blockable(ip)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(
 		`INSERT INTO management_blocked_ips (ip, reason)
 		 VALUES ($1, $2)
 		 ON CONFLICT (ip) DO UPDATE SET reason = $2`,
-		ip, reason,
+		blockedName(prefix), reason,
 	)
-	return err
+	return s.afterWrite(err)
 }
 
-// UnblockIP removes an IP from the blocked list
+// UnblockIP removes an address or a range from the blocked list, as it is in there or
+// as it was blocked.
 func (s *Store) UnblockIP(ip string) error {
-	_, err := s.db.Exec(`DELETE FROM management_blocked_ips WHERE ip = $1`, ip)
-	return err
-}
-
-// IsIPBlocked checks if an IP is blocked
-func (s *Store) IsIPBlocked(ip string) bool {
-	var exists bool
-	err := s.db.QueryRow(
-		`SELECT EXISTS(SELECT 1 FROM management_blocked_ips WHERE ip = $1)`,
-		ip,
-	).Scan(&exists)
-	return err == nil && exists
+	names := []string{ip}
+	if prefix, err := s.blockable(ip); err == nil {
+		names = append(names, blockedName(prefix))
+	}
+	_, err := s.db.Exec(`DELETE FROM management_blocked_ips WHERE ip = ANY($1)`, pq.Array(names))
+	return s.afterWrite(err)
 }
 
 // ListBlockedIPs returns all blocked IPs
@@ -421,7 +426,7 @@ func (s *Store) ListBlockedIPs(limit, offset int) ([]BlockedIP, error) {
 	}
 	defer func() { _ = rows.Close() }()
 
-	var result []BlockedIP
+	result := []BlockedIP{} // [] in JSON, not null
 	for rows.Next() {
 		var bi BlockedIP
 		if err := rows.Scan(&bi.IP, &bi.Reason, &bi.CreatedAt); err != nil {
@@ -453,7 +458,7 @@ func (s *Store) SetSetting(key, value string) error {
 		 ON CONFLICT (key) DO UPDATE SET value = $2`,
 		key, value,
 	)
-	return err
+	return s.afterWrite(err)
 }
 
 // ExemptPubkeyFromRateLimit adds a pubkey to the rate-limit exemption list
@@ -497,7 +502,7 @@ func (s *Store) ListRateLimitExemptions(limit, offset int) ([]RateLimitExemptPub
 	}
 	defer func() { _ = rows.Close() }()
 
-	var result []RateLimitExemptPubkey
+	result := []RateLimitExemptPubkey{} // [] in JSON, not null
 	for rows.Next() {
 		var ep RateLimitExemptPubkey
 		if err := rows.Scan(&ep.Pubkey, &ep.Reason, &ep.CreatedAt); err != nil {
