@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/fiatjaf/eventstore/postgresql"
@@ -17,6 +18,7 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readbudget"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readturns"
 )
 
 // Reader reads events like PostgresBackend.QueryEvents, but tells khatru when
@@ -133,22 +135,39 @@ func (r *Reader) QueryEvents(ctx context.Context, filter nostr.Filter) (chan *no
 
 // takeBatch is readBatch with the memory for it, which the caller releases once
 // the batch has been passed on. spent is what the database took for the whole read;
-// waiting for memory does not count.
+// waiting for memory or for a turn does not count.
 func (r *Reader) takeBatch(ctx context.Context, filter nostr.Filter, skip []string, spent *time.Duration) (*readbudget.Share, []*nostr.Event, bool, error) {
+	// The turn comes first: whoever waits for one must not hold memory meanwhile, or
+	// a crowd that reads nothing yet would use up everybody's. Both are given back
+	// whatever happens, a panic too: otherwise the address would have one turn and
+	// some memory less until the relay is restarted.
 	var share *readbudget.Share
 	var err error
+	done := func() {}
 	if khatru.IsLookup(ctx) {
 		share = readbudget.Pod.TakeNow()
-	} else if share, err = readbudget.Pod.Take(ctx); err != nil {
-		return nil, nil, false, err
+	} else {
+		if done, err = readturns.Pod.Take(ctx); err != nil {
+			return nil, nil, false, err
+		}
+		defer done()
+		if share, err = readbudget.Pod.Take(ctx); err != nil {
+			return nil, nil, false, err
+		}
 	}
+	kept := false
+	defer func() {
+		if !kept {
+			share.Release()
+		}
+	}()
 	began := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, readTime-*spent)
 	defer cancel()
 	batch, more, err := r.readBatch(ctx, filter, skip, share.Limit)
+	done()
 	*spent += time.Since(began)
 	if err != nil {
-		share.Release()
 		return nil, nil, false, err
 	}
 	size := 0
@@ -156,6 +175,7 @@ func (r *Reader) takeBatch(ctx context.Context, filter nostr.Filter, skip []stri
 		size += eventSize(evt)
 	}
 	share.Set(size)
+	kept = true
 	return share, batch, more, nil
 }
 
@@ -229,6 +249,13 @@ func (r *Reader) readBatch(ctx context.Context, filter nostr.Filter, skip []stri
 
 // CountEvents counts the stored events matching filter.
 func (r *Reader) CountEvents(ctx context.Context, filter nostr.Filter) (int64, error) {
+	done, err := readturns.Pod.Take(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer done()
+	ctx, cancel := context.WithTimeout(ctx, readTime)
+	defer cancel()
 	n, err := r.backend.CountEvents(ctx, filter)
 	if errors.Is(err, postgresql.EmptyTagSet) {
 		return 0, nil
@@ -247,7 +274,59 @@ func (r *Reader) build(ctx context.Context, filter nostr.Filter) (string, []any,
 	if got.query == "" {
 		return "", nil, errors.New("no SQL was built for the filter")
 	}
+	if query, args, ok := newestOfKinds(filter); ok {
+		return query, args, nil
+	}
 	return got.query, got.args, nil
+}
+
+// newestOfKinds is the library's query for a filter that names kinds and nothing
+// else but a time. For that PostgreSQL likes to walk back through all events by
+// time until it has enough, and where the kinds are rare or old it walks through
+// everything stored since: 15 s and more.
+//
+// This must not depend on what PostgreSQL believes about the kinds, for that is
+// wrong whenever it matters. So it looks up, kind by kind, the seconds of the newest
+// events, and then the events of just those seconds. "= ANY" of one kind and the
+// order by kind keep it from using the index on time for the first (with "= 4" it
+// would know that the order by kind is none), and there is no range in the second
+// that it could misjudge. TestKindsAreReadByTheirIndex holds it to
+// that. The kinds are numbers, so they can stand in the text.
+func newestOfKinds(filter nostr.Filter) (query string, args []any, ok bool) {
+	if len(filter.IDs)+len(filter.Authors)+len(filter.Tags) > 0 || filter.Search != "" {
+		return "", nil, false
+	}
+	// The columns are 32 bits wide. What lies outside matches nothing, or limits
+	// nothing.
+	var each []string
+	seen := map[int]bool{}
+	for _, kind := range filter.Kinds {
+		if int64(kind) < math.MinInt32 || int64(kind) > math.MaxInt32 || seen[kind] {
+			continue
+		}
+		seen[kind] = true
+		each = append(each, fmt.Sprintf(`(SELECT kind, created_at FROM event WHERE kind = ANY('{%d}'::int[])
+				AND created_at >= $1 AND created_at <= $2 ORDER BY kind, created_at DESC LIMIT $3)`, kind))
+	}
+	since, until := int64(math.MinInt32), int64(math.MaxInt32)
+	if filter.Since != nil {
+		since = max(since, int64(*filter.Since))
+	}
+	if filter.Until != nil {
+		until = min(until, int64(*filter.Until))
+	}
+	if len(each) == 0 || since > math.MaxInt32 || until < math.MinInt32 {
+		return "", nil, false
+	}
+	return `WITH newest AS MATERIALIZED (
+			SELECT DISTINCT kind, created_at FROM (
+				SELECT kind, created_at FROM (` + strings.Join(each, " UNION ALL ") + `) of_each
+				ORDER BY created_at DESC FETCH FIRST $3 ROWS WITH TIES
+			) of_all
+		)
+		SELECT e.id, e.pubkey, e.created_at, e.kind, e.tags, e.content, e.sig
+		FROM newest n JOIN event e ON e.kind = n.kind AND e.created_at = n.created_at
+		ORDER BY e.created_at DESC, e.id LIMIT $3`, []any{since, until, filter.Limit}, true
 }
 
 type recordKey struct{}

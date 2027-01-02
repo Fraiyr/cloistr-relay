@@ -345,8 +345,10 @@ func TestLogsHoldNothingAboutPeople(t *testing.T) {
 	}
 
 	// Too many connections, and one that goes badly.
-	for range 3 {
-		if conn, err := dialFrom("192.0.2.55"); err == nil {
+	refused := false
+	for i := 0; i < 20 && !refused; i++ { // one is counted a moment after it is open
+		conn, err := dialFrom("192.0.2.55")
+		if refused = err != nil; !refused {
 			defer func() { _ = conn.Close() }()
 		}
 	}

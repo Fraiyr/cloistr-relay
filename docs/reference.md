@@ -35,7 +35,8 @@ For quick start and essential info, see [CLAUDE.md](../CLAUDE.md).
 | `RATE_LIMIT_FILTERS_PER_SEC` | 20 | Queries per second per IP |
 | `RATE_LIMIT_CONNECTIONS_PER_SEC` | 5 | Connections per second per IP |
 | `MAX_CONNECTIONS_PER_IP` | 50 | Open connections per IP and pod, an IPv6 /64 counting as one (0 = no limit) |
-| `MAX_CONNECTIONS_EXEMPT` | private ranges | Addresses and ranges without that limit and without the 16 MB that one address may have of stored events in memory, comma-separated |
+| `MAX_QUERIES_PER_IP` | 8 | Reads, counts and searches that run in the database at the same time per IP and pod (0 = no limit). More wait their turn, which goes to the connection that has the fewest; after 15 s they are refused as `rate-limited` |
+| `MAX_CONNECTIONS_EXEMPT` | private ranges | Addresses and ranges without those two limits and without the 16 MB that one address may have of stored events in memory, comma-separated |
 | `RATE_LIMIT_EXEMPT_KINDS` | - | Comma-separated kinds exempt from rate limiting |
 | `RATE_LIMIT_EXEMPT_PUBKEYS` | - | Comma-separated pubkeys exempt from all rate limiting |
 | `RATE_LIMIT_DISTRIBUTED` | false | Use Dragonfly for distributed rate limiting |
@@ -44,6 +45,12 @@ A household or an office shares one address, and so do all tabs and machines in 
 watch refused connections after lowering `MAX_CONNECTIONS_PER_IP`. Our own machines
 reach production as one private address with about 100 connections, which is exempt
 as such. Should that address ever turn public at the edge, exempt it FIRST.
+
+A query takes milliseconds as a rule, so 8 at once serve hundreds of questions a
+second, and the time a slow client takes its answer does not count. How many wait:
+`nostr_relay_read_turn_waiting`, `nostr_relay_read_turn_waits_total`; refused:
+`nostr_relay_read_turn_gave_up_total`. If the last one rises and it is no attack, a
+slow kind of question is the more likely cause than too low a limit.
 
 The limits per IP use the `X-Real-IP` header, or the TCP peer without one. The
 header is only worth something behind a proxy that sets it itself: a relay that
