@@ -19,3 +19,6 @@ func SetReadEnd(d time.Duration, most int) (restore func()) {
 	readTime, readMost = d, most
 	return func() { readTime, readMost = wasTime, wasMost }
 }
+
+// NewestOfKinds is the query for a filter that names only kinds and a time.
+var NewestOfKinds = newestOfKinds
