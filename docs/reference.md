@@ -173,7 +173,8 @@ Read in the apps' public code on 2027-01-01, not tried with each app:
 **Sending:** somebody signed in may send a sealed message (1059) that a one-time key
 signed, as NIP-17 and NIP-59 mean it, and no other event of another key. It counts
 against whoever signed in (ban, whitelist, limits) and against their address. In that
-moment the relay can see who sends to whom. It does not keep it: no line, no figure and
+moment the relay can see who sends to whom, and so can whoever reads its memory or its
+traffic behind the edge. It does not keep it: no line, no figure and
 no column holds who signed in to send a sealed message.
 
 A message to a group is one sealed message for each member and one for the sender. A
