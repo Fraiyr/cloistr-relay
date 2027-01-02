@@ -97,7 +97,7 @@ func RegisterHandlers(relay *khatru.Relay, cfg *config.Config, useDistributedRat
 	if err != nil {
 		log.Fatalf("MAX_CONNECTIONS_EXEMPT: %v", err)
 	}
-	named.Register(relay, func(ctx context.Context) bool { return limit.Address(ctx) == "" })
+	named.Register(relay, limit.Ours)
 	readbudget.Pod.Address = limit.Address
 	readturns.Pod.Most = cfg.MaxQueriesPerIP
 	readturns.Pod.Client = func(ctx context.Context) (string, any) {

@@ -39,7 +39,7 @@ func TestMessagesGoToWhoNamesASide(t *testing.T) {
 	sender, _ := nostr.GetPublicKey(key)
 	recipient, _ := nostr.GetPublicKey(nostr.GeneratePrivateKey())
 	stranger := strings.Repeat("e", 64)
-	all := []int{24133, 23194, 23195, 23196, 23197}
+	all, byWallet := []int{24133, 23194, 23195, 23196, 23197}, []int{23195, 23196, 23197}
 	keys := func(n int) []string { return append(slices.Repeat([]string{stranger}, n-1), recipient) }
 	p := func(keys ...string) nostr.TagMap { return nostr.TagMap{"p": keys} }
 
@@ -49,6 +49,7 @@ func TestMessagesGoToWhoNamesASide(t *testing.T) {
 		"it among others":                {{Kinds: []int{1, 24133}}},
 		"a list that is too long":        {{Kinds: all, Tags: p(keys(101)...)}},
 		"a part of a key":                {{Kinds: all, Authors: []string{sender[:10]}}},
+		"a wallet, for requests to it":   {{Kinds: []int{23194, 23195}, Authors: []string{sender}}},
 		"the sender only":                {{Kinds: all, Authors: []string{sender}}},
 		"nobody":                         {{Kinds: all, Tags: p()}},
 		"one filter names, one does not": {{Kinds: all, Tags: p(recipient)}, {Kinds: all}},
@@ -70,13 +71,14 @@ func TestMessagesGoToWhoNamesASide(t *testing.T) {
 	}
 
 	gets := map[string]bool{"the recipient": true, "one of 100": true, "the sender, by an event": true,
-		"two filters": true, "everything": false, "everything for the recipient": false, "everything lately": false, "somebody else": false}
+		"two filters": true, "a wallet, by its key": true, "everything": false, "everything for the recipient": false, "everything lately": false, "somebody else": false}
 	since := nostr.Now() - 10
 	subs := map[string]*nostr.Subscription{}
 	for what, filters := range map[string]nostr.Filters{
 		"the recipient":                {{Kinds: all, Tags: p(recipient)}},
 		"one of 100":                   {{Kinds: all, Tags: p(keys(100)...)}},
 		"the sender, by an event":      {{Kinds: all, Authors: []string{sender}, Tags: nostr.TagMap{"e": {stranger}}}},
+		"a wallet, by its key":         {{Kinds: append([]int{1}, byWallet...), Authors: []string{sender}}},
 		"two filters":                  {{Kinds: []int{1}}, {Kinds: all, Tags: p(recipient)}},
 		"everything":                   {{}},
 		"everything for the recipient": {{Tags: p(recipient)}},
@@ -154,6 +156,9 @@ func TestMessagesGoToWhoNamesASide(t *testing.T) {
 			}
 			for what, sub := range subs {
 				want := gets[what]
+				if what == "a wallet, by its key" && !slices.Contains(byWallet, kind) {
+					want = false
+				}
 				if kind == 20_001 { // another fleeting kind: as ever
 					want = strings.HasPrefix(what, "everything") // all of them match
 				}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 
@@ -59,6 +60,22 @@ func (l *OpenLimit) Address(ctx context.Context) string {
 	return ""
 }
 
+// Ours says whether the connection in ctx comes from an exempt address. One that cannot
+// be read does not.
+func (l *OpenLimit) Ours(ctx context.Context) bool {
+	ws := khatru.GetConnection(ctx)
+	return ws != nil && l.ours(ws.Request)
+}
+
+func (l *OpenLimit) ours(r *http.Request) bool {
+	ip, err := netip.ParseAddr(clientip.FromRequest(r))
+	return err == nil && l.exempts(ip.Unmap())
+}
+
+func (l *OpenLimit) exempts(ip netip.Addr) bool {
+	return slices.ContainsFunc(l.exempt, func(prefix netip.Prefix) bool { return prefix.Contains(ip) })
+}
+
 // Register adds the limit to the relay.
 func (l *OpenLimit) Register(relay *khatru.Relay) {
 	relay.RejectConnection = append(relay.RejectConnection, func(r *http.Request) bool {
@@ -104,10 +121,8 @@ func (l *OpenLimit) client(r *http.Request) (netip.Prefix, bool) {
 		return netip.Prefix{}, false
 	}
 	ip = ip.Unmap()
-	for _, prefix := range l.exempt {
-		if prefix.Contains(ip) {
-			return netip.Prefix{}, false
-		}
+	if l.exempts(ip) {
+		return netip.Prefix{}, false
 	}
 	bits := 32
 	if ip.Is6() {

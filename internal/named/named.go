@@ -17,8 +17,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// kinds: a signer's requests and answers; a wallet's requests, answers and notices.
-var kinds = []int{nostr.KindNostrConnect, 23194, 23195, 23196, 23197}
+var (
+	// kinds: a signer's requests and answers; a wallet's requests, answers and notices.
+	kinds = []int{nostr.KindNostrConnect, 23194, 23195, 23196, 23197}
+	// byWallet are those that a wallet signs.
+	byWallet = []int{23195, 23196, 23197}
+)
 
 const (
 	// maxInFilter is how many keys a filter may name. With more it names nobody in
@@ -39,13 +43,13 @@ var refused = promauto.NewCounterVec(prometheus.CounterOpts{
 }, []string{"why"})
 
 // Register makes r keep the rule, for its own events and for those that come from
-// another pod. exempt says whose connections may name any number of keys: a service
-// of ours asks for many people over one.
+// another pod. ours says whose connections may name any number of keys: a service of
+// ours asks for many people over one.
 //
 // A filter that lists one of the kinds and names nobody is refused, and with it the
 // whole question. One without kinds is answered without these messages: clients ask
 // like that for everything else.
-func Register(r *khatru.Relay, exempt func(ctx context.Context) bool) {
+func Register(r *khatru.Relay, ours func(ctx context.Context) bool) {
 	open := &counter{of: map[any]map[string]int{}}
 	r.RejectFilter = append(r.RejectFilter, func(ctx context.Context, filter nostr.Filter) (bool, string) {
 		if !slices.ContainsFunc(filter.Kinds, covered) {
@@ -56,7 +60,7 @@ func Register(r *khatru.Relay, exempt func(ctx context.Context) bool) {
 			refused.WithLabelValues("unnamed").Inc()
 			return true, unnamed
 		}
-		if !exempt(ctx) && !open.add(ctx, khatru.GetConnection(ctx), keys) {
+		if !ours(ctx) && !open.add(ctx, khatru.GetConnection(ctx), keys) {
 			refused.WithLabelValues("too_many").Inc()
 			return true, tooMany
 		}
@@ -70,14 +74,15 @@ func Register(r *khatru.Relay, exempt func(ctx context.Context) bool) {
 func covered(kind int) bool { return slices.Contains(kinds, kind) }
 
 // named returns the keys that filter names, nil if it names nobody: the recipients,
-// or the senders if it also names the message that they answer. Some clients ask a
-// wallet like that, and only who sent that message knows its id. A sender alone is
-// not enough: everybody knows a person's key.
+// or the senders if it also names the message that they answer, whose id only who
+// sent it knows. A sender alone is not enough, for everybody knows a person's key; but
+// a wallet's is not a person's, and some apps ask for what it says by that alone.
 func named(filter nostr.Filter) []string {
 	if keys := filter.Tags["p"]; whole(keys) {
 		return keys
 	}
-	if whole(filter.Tags["e"]) && whole(filter.Authors) {
+	onlyWallets := !slices.ContainsFunc(filter.Kinds, func(kind int) bool { return covered(kind) && !slices.Contains(byWallet, kind) })
+	if whole(filter.Authors) && (whole(filter.Tags["e"]) || onlyWallets) {
 		return filter.Authors
 	}
 	return nil
