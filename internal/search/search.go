@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readbudget"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readturns"
 )
 
 var DefaultSearchKinds = []int{1, 11, 1111, 30023}
@@ -350,6 +351,12 @@ func (s *SearchBackend) QueryEvents(ctx context.Context, filter nostr.Filter) (c
 	}
 	// All results are read before the first is passed on: the client may be slow
 	// to take them, and must not hold the database connection meanwhile.
+	// The turn first: see storage.Reader.
+	done, err := readturns.Pod.Take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	share, err := readbudget.Pod.Take(ctx)
 	if err != nil {
 		return nil, err

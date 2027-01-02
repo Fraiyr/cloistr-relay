@@ -14,6 +14,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/metrics"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/ratelimit"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readbudget"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/readturns"
 )
 
 // RateLimitExemptChecker checks whether a pubkey is dynamically exempt from rate limiting.
@@ -96,6 +97,13 @@ func RegisterHandlers(relay *khatru.Relay, cfg *config.Config, useDistributedRat
 		log.Fatalf("MAX_CONNECTIONS_EXEMPT: %v", err)
 	}
 	readbudget.Pod.Address = limit.Address
+	readturns.Pod.Most = cfg.MaxQueriesPerIP
+	readturns.Pod.Client = func(ctx context.Context) (string, any) {
+		return limit.Address(ctx), khatru.GetConnection(ctx)
+	}
+	if cfg.MaxQueriesPerIP > 0 {
+		log.Printf("Queries: at most %d at once per IP, others wait their turn (exempt: %v)", cfg.MaxQueriesPerIP, cfg.MaxConnectionsExempt)
+	}
 	if cfg.MaxConnectionsPerIP > 0 {
 		limit.Register(relay)
 		log.Printf("Open connections: at most %d per IP (exempt: %v)", cfg.MaxConnectionsPerIP, cfg.MaxConnectionsExempt)
